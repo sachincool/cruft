@@ -71,9 +71,11 @@ homebrew_casks:
     # install. Drop this hook if/when the binary gets signed + notarized.
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/cruft"]
+        # install_steps (not install) emits `postflight_steps`; Homebrew 7
+        # deprecated plain `postflight` and warns on every brew command.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cruft"]
           end
     caveats: |
       cruft is macOS-only for now.
