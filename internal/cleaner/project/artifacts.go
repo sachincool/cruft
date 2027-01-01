@@ -7,12 +7,11 @@ package project
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"path/filepath"
-	"time"
 
 	"github.com/sachincool/cruft/internal/cleaner"
 	"github.com/sachincool/cruft/internal/fsutil"
-	"github.com/sachincool/cruft/internal/tombstone"
 )
 
 type artifactsCleaner struct{}
@@ -26,7 +25,7 @@ func (artifactsCleaner) RiskReason() string              { return "" }
 func (artifactsCleaner) BusyProcesses() []string         { return nil }
 func (artifactsCleaner) Detect(ctx context.Context) bool { return true }
 func (artifactsCleaner) Description() string {
-	return "Stale build artifacts (node_modules/, target/, build/, .build/, vendor/, dist/) under projects you haven't touched in --stale-days. Rebuilds with the project's install/build command."
+	return "Stale build artifacts (node_modules/, target/, build/, .build/, vendor/, dist/) under projects you haven't touched in --stale-days. Directories with files committed to git are kept. Rebuilds with the project's install/build command."
 }
 
 // artifactKind pairs a build-output directory name with the
@@ -50,114 +49,44 @@ var kinds = []artifactKind{
 }
 
 func (artifactsCleaner) Scan(ctx context.Context, opts cleaner.ScanOpts) ([]cleaner.Finding, error) {
-	roots := opts.SearchRoots
-	if len(roots) == 0 {
-		roots = defaultSearchRoots()
-	}
 	var out []cleaner.Finding
 	for _, k := range kinds {
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
-		stale, err := fsutil.FindStaleDirs(ctx, roots, k.dir, k.markers, opts.StaleDays)
+		found, err := cleaner.ScanStale(ctx, opts, k.dir, k.markers, fmt.Sprintf("%s %s/ — ", k.label, k.dir), inGit)
+		out = append(out, found...)
 		if err != nil {
 			return out, err
-		}
-		for _, d := range stale {
-			s, err := fsutil.Size(ctx, d.Path, opts.SamplePaths)
-			if err != nil || s.Bytes == 0 {
-				continue
-			}
-			samples := make([]cleaner.SamplePath, 0, len(s.SamplePaths))
-			for _, sp := range s.SamplePaths {
-				samples = append(samples, cleaner.SamplePath{Path: sp.Path, Bytes: sp.Bytes, LastModified: sp.LastModified})
-			}
-			out = append(out, cleaner.Finding{
-				Path:         d.Path,
-				Bytes:        s.Bytes,
-				LastModified: d.NewestProjectMod,
-				Reason:       fmt.Sprintf("%s %s/ — project untouched %dd in %s", k.label, k.dir, d.AgeDays, d.ProjectDir),
-				SamplePaths:  samples,
-			})
 		}
 	}
 	return out, nil
 }
 
-func (artifactsCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
-	const name = "project-artifacts"
-	res := cleaner.Result{Cleaner: name, Findings: len(findings), DryRun: opts.DryRun}
-	for _, f := range findings {
-		if err := ctx.Err(); err != nil {
-			break
-		}
-		entry := cleaner.AuditEntry{
-			Timestamp:  time.Now(),
-			RunID:      opts.RunID,
-			Cleaner:    name,
-			Path:       f.Path,
-			Bytes:      f.Bytes,
-			DryRun:     opts.DryRun,
-			Tombstoned: opts.UseTombstone,
-		}
-		if opts.DryRun {
-			entry.Success = true
-			opts.AuditLog.Record(entry)
-			res.Succeeded++
-			res.BytesFreed += f.Bytes
-			continue
-		}
-		// Execute-time re-check: only directories named like a known
-		// artifact kind may be removed, whatever the finding says. The
-		// symlink case is handled inside SafeRemove (the final path
-		// element is never followed).
-		if !isArtifactDirName(filepath.Base(f.Path)) {
-			err := fmt.Errorf("refused: %s is not a known artifact directory", f.Path)
-			res.Failed++
-			res.Errors = append(res.Errors, err)
-			entry.Error = err.Error()
-			opts.AuditLog.Record(entry)
-			continue
-		}
-		if opts.UseTombstone && opts.Tombstone != "" {
-			store := tombstone.New(filepath.Dir(opts.Tombstone))
-			if _, err := store.Bury(filepath.Base(opts.Tombstone), name, f.Path); err != nil {
-				res.Failed++
-				res.Errors = append(res.Errors, err)
-				entry.Error = err.Error()
-				opts.AuditLog.Record(entry)
-				continue
-			}
-		} else {
-			// Whitelist scoped to exactly this finding's path.
-			if err := fsutil.SafeRemove(f.Path, []string{f.Path}); err != nil {
-				res.Failed++
-				res.Errors = append(res.Errors, err)
-				entry.Error = err.Error()
-				opts.AuditLog.Record(entry)
-				continue
-			}
-		}
-		entry.Success = true
-		opts.AuditLog.Record(entry)
-		res.Succeeded++
-		res.BytesFreed += f.Bytes
+// inGit reports whether git tracks anything in dir, or dir is itself a
+// checkout (e.g. a gh-pages worktree in dist/). Such content is source,
+// not a rebuildable artifact. If git fails inside a repository, the
+// answer is yes: when in doubt, keep the directory.
+func inGit(ctx context.Context, dir string) bool {
+	if fsutil.Exists(filepath.Join(dir, ".git")) {
+		return true
 	}
-	return res, nil
-}
-
-// isArtifactDirName reports whether base is one of the build-output
-// directory names this cleaner is allowed to remove.
-func isArtifactDirName(base string) bool {
-	for _, k := range kinds {
-		if k.dir == base {
+	parent := filepath.Dir(dir)
+	out, err := exec.CommandContext(ctx, "git", "-C", parent, "ls-files", "--", filepath.Base(dir)).Output()
+	if err == nil {
+		return len(out) > 0
+	}
+	for p := parent; ; p = filepath.Dir(p) {
+		if fsutil.Exists(filepath.Join(p, ".git")) {
 			return true
 		}
+		if p == filepath.Dir(p) {
+			return false
+		}
 	}
-	return false
 }
 
-// defaultSearchRoots mirrors the IaC cleaners' default project locations.
-func defaultSearchRoots() []string {
-	return []string{"~/Projects", "~/projects", "~/code", "~/work", "~/src", "~/dev"}
+func (artifactsCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
+	dirs := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		dirs = append(dirs, k.dir)
+	}
+	return cleaner.ExecuteStale(ctx, "project-artifacts", dirs, findings, opts), nil
 }

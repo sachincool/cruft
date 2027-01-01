@@ -2,9 +2,10 @@ package system
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os/exec"
-	"strings"
-	"time"
+	"path/filepath"
 
 	"github.com/sachincool/cruft/internal/cleaner"
 	"github.com/sachincool/cruft/internal/fsutil"
@@ -26,59 +27,57 @@ func (xcodeSimsCleaner) BusyProcesses() []string { return []string{"Simulator", 
 func (xcodeSimsCleaner) Detect(ctx context.Context) bool { return fsutil.CommandExists("xcrun") }
 
 func (xcodeSimsCleaner) Scan(ctx context.Context, opts cleaner.ScanOpts) ([]cleaner.Finding, error) {
-	out, err := exec.CommandContext(ctx, "xcrun", "simctl", "list", "devices", "unavailable").Output()
+	out, err := exec.CommandContext(ctx, "xcrun", "simctl", "list", "devices", "unavailable", "-j").Output()
 	if err != nil {
 		return nil, nil
 	}
-	// Count entries — we can't easily get bytes without filesystem
-	// inspection, so estimate at ~1 GB per unavailable simulator
-	// (typical disk footprint). Conservative; user sees count.
-	var count int
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "--") || strings.HasSuffix(line, ":") {
-			continue
-		}
-		if strings.Contains(line, "(unavailable") {
-			count++
-		}
+	dirs, err := simulatorDirs(out)
+	if err != nil {
+		return nil, err
 	}
-	if count == 0 {
+	var bytes int64
+	for _, d := range dirs {
+		size, err := fsutil.Size(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		bytes += size
+	}
+	if bytes == 0 {
 		return nil, nil
 	}
 	return []cleaner.Finding{{
 		Path:     "xcode:unavailable-simulators",
-		Bytes:    int64(count) * 1_000_000_000, // ~1 GB estimate per sim
-		Reason:   "unavailable simulators (rough estimate; ~1 GB/sim)",
+		Bytes:    bytes,
+		Reason:   fmt.Sprintf("%d unavailable simulators", len(dirs)),
 		ShellOut: true,
 	}}, nil
 }
 
-func (xcodeSimsCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
-	res := cleaner.Result{Cleaner: "xcode-simulators", Findings: len(findings), DryRun: opts.DryRun}
-	for _, f := range findings {
-		entry := cleaner.AuditEntry{
-			Timestamp: time.Now(), RunID: opts.RunID, Cleaner: "xcode-simulators",
-			Path: f.Path, Bytes: f.Bytes, DryRun: opts.DryRun,
-		}
-		if opts.DryRun {
-			entry.Success = true
-			opts.AuditLog.Record(entry)
-			res.Succeeded++
-			res.BytesFreed += f.Bytes
-			continue
-		}
-		if err := exec.CommandContext(ctx, "xcrun", "simctl", "delete", "unavailable").Run(); err != nil {
-			entry.Error = err.Error()
-			opts.AuditLog.Record(entry)
-			res.Failed++
-			res.Errors = append(res.Errors, err)
-			continue
-		}
-		entry.Success = true
-		opts.AuditLog.Record(entry)
-		res.Succeeded++
-		res.BytesFreed += f.Bytes
+// simulatorDirs extracts each device's directory from `simctl list -j`.
+// dataPath is <device dir>/data.
+func simulatorDirs(out []byte) ([]string, error) {
+	var list struct {
+		Devices map[string][]struct {
+			DataPath string `json:"dataPath"`
+		} `json:"devices"`
 	}
-	return res, nil
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, devices := range list.Devices {
+		for _, d := range devices {
+			if d.DataPath != "" {
+				dirs = append(dirs, filepath.Dir(d.DataPath))
+			}
+		}
+	}
+	return dirs, nil
+}
+
+func (xcodeSimsCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
+	return cleaner.ExecuteEach(ctx, "xcode-simulators", findings, opts, func(cleaner.Finding) error {
+		return exec.CommandContext(ctx, "xcrun", "simctl", "delete", "unavailable").Run()
+	}), nil
 }

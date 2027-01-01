@@ -24,6 +24,14 @@ func TestParseSize(t *testing.T) {
 	}
 }
 
+func TestParseSizeRejectsNonPositive(t *testing.T) {
+	for _, in := range []string{"-5GB", "0", "0GB", "NaN", "Inf", "junk"} {
+		if got, err := ParseSize(in); err == nil {
+			t.Errorf("ParseSize(%q) = %d, want an error", in, got)
+		}
+	}
+}
+
 func TestBudgetExhausted(t *testing.T) {
 	b := NewBudget(100)
 	if b.Exhausted() {

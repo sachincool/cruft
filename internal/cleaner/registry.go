@@ -2,6 +2,7 @@ package cleaner
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -23,7 +24,7 @@ func Register(c Cleaner) {
 	reg[c.Name()] = c
 }
 
-// All returns every registered cleaner, sorted by category then name.
+// All returns every registered cleaner, sorted by display category then name.
 func All() []Cleaner {
 	regMu.RLock()
 	defer regMu.RUnlock()
@@ -33,7 +34,7 @@ func All() []Cleaner {
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Category() != out[j].Category() {
-			return out[i].Category() < out[j].Category()
+			return slices.Index(Categories, out[i].Category()) < slices.Index(Categories, out[j].Category())
 		}
 		return out[i].Name() < out[j].Name()
 	})
@@ -47,14 +48,17 @@ func ByName(name string) Cleaner {
 	return reg[name]
 }
 
-// ByNames resolves a list of names. Unknown names are returned in the
-// second slice so callers can report them.
+// ByNames resolves a list of names, deduplicated and in All() order.
+// Unknown names are returned in the second slice so callers can report them.
 func ByNames(names []string) (found []Cleaner, unknown []string) {
 	for _, n := range names {
-		if c := ByName(n); c != nil {
-			found = append(found, c)
-		} else {
+		if ByName(n) == nil {
 			unknown = append(unknown, n)
+		}
+	}
+	for _, c := range All() {
+		if slices.Contains(names, c.Name()) {
+			found = append(found, c)
 		}
 	}
 	return

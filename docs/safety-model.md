@@ -9,7 +9,7 @@ Detect tool/path
   ↓
 Check busy processes  (skip if a relevant process is running)
   ↓
-Scan: compute findings, sizes, and sample paths   (read-only)
+Scan: compute findings and sizes                  (read-only)
   ↓
 Approval                                          (profile + TUI / flags)
   ↓
@@ -22,7 +22,9 @@ Either delete outright, or (with --safe) move into the recycle bin
 
 ## Defaults
 
-- `--dry-run` is **off** by default. `cruft run --all` deletes on confirm.
+- `--dry-run` is **off** by default. `cruft run --all` lists what it
+  found and asks once; `--yes` skips the question. Without a terminal it
+  refuses to delete unless `--yes` is given.
   Pass `--dry-run` to preview; in the TUI press `d`.
 - `--safe` is **off** by default. Most of what cruft cleans regenerates
   on next use (npm cache, Xcode DerivedData, brew downloads), so an
@@ -30,11 +32,10 @@ Either delete outright, or (with --safe) move into the recycle bin
   Pass `--safe` to route deletions through a 7-day recycle; in the TUI
   press `s`.
 - The `balanced` profile excludes risky cleaners from auto-approval but
-  **still scans them** so their reclaim is visible in the summary,
-  with the exact command to opt in.
+  **still scans them**, so the summary names them, their size, and the
+  flag to opt in.
 - Every risky cleaner must declare a one-line `RiskReason()` shown in
-  `cruft doctor`, `cruft explain`, the TUI help panel (`?`), and the
-  summary's risky-offer block.
+  `cruft doctor`, `cruft explain` and the TUI help panel (`?`).
 - Cleaners skip work when their `BusyProcesses()` are running (`npm`
   skips if `node` is running, `terraform` skips if `terraform` is, etc.).
 
@@ -66,24 +67,26 @@ Only with `--safe`. Files move to:
 ```
 
 The per-run `manifest.jsonl` records source → destination for every
-moved entry. `cruft restore <run-id>` walks it in reverse:
+moved entry. `cruft restore` undoes the newest run, `cruft restore <run-id>` an older one:
 
 - If the original path is already occupied (e.g. the app rebuilt its
   cache), that entry is skipped and reported, never clobbered.
 - Otherwise the file is renamed back to its original location.
 - If everything restores cleanly, the empty per-run directory is removed.
 
-After `--tombstone-days` (default 7), the next cruft invocation sweeps
-expired recycle directories.
+Each run records its own expiry from `--tombstone-days` (default 7). The
+next cruft invocation that is not a dry run sweeps expired directories.
+The disk space only frees up then.
 
 ## Shell-out cleaners
 
-A few cleaners (`homebrew`, `docker`, `docker-volumes`, `xcode-simulators`)
-invoke the upstream tool's own cleanup (`brew cleanup`, `docker system
-prune`, `xcrun simctl delete unavailable`). These can't be routed
+A few cleaners (`homebrew`, `docker`, `docker-volumes`, `gomod`, `xcode-simulators`)
+invoke the upstream tool's own cleanup (`brew cleanup`, `docker image
+prune`, `go clean -modcache`, `xcrun simctl delete unavailable`). These can't be routed
 through the recycle bin — the upstream tool unlinks files directly.
-The audit log still records what happened, but `cruft restore` won't
-bring them back. Each such cleaner's `Description()` calls this out.
+So with `--safe` cruft skips them and says so in the summary.
+
+Docker cleaners only run against a local daemon, never a remote context.
 
 ## Audit log
 
@@ -105,3 +108,6 @@ or `cruft last`, or grep it with `jq`.
 - Run a risky cleaner without `--include-risky` (or `--profile aggressive`,
   or an explicit toggle in the TUI).
 - Delete a cache while its owning tool is running.
+- Delete a build folder that git tracks files in, or a `.terragrunt-cache/`
+  that holds local Terraform state.
+- Scan `~/Library` for projects, or your whole home folder by default.

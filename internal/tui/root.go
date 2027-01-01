@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sachincool/cruft/internal/cleaner"
 	"github.com/sachincool/cruft/internal/fsutil"
@@ -24,11 +26,10 @@ const (
 
 // Options carries CLI flags that change TUI behaviour.
 type Options struct {
-	// ReclaimSnapshots thins Time Machine local snapshots after a live
-	// run so deleted space actually frees (--reclaim-snapshots).
-	ReclaimSnapshots bool
 	// SkipConfirm jumps straight from select to execute (--yes).
 	SkipConfirm bool
+	// Notice is an extra warning line on the select screen ("" = none).
+	Notice string
 }
 
 // Model is the bubbletea root model.
@@ -40,7 +41,9 @@ type Model struct {
 	phase    phase
 	scanRes  []runner.ScanResult
 	execRes  []runner.ExecResult
-	cursor   int
+	cursor   int // index into rows()
+	// expanded holds the scanRes indices whose paths are listed.
+	expanded map[int]bool
 	beforeFS int64
 	afterFS  int64
 	// snapReclaimed is free space recovered by thinning Time Machine
@@ -57,7 +60,11 @@ type Model struct {
 	scanIdx     map[string]int
 	lastScanned string
 	foundBytes  int64
-	err         error
+	// Live-execute plumbing, same shape as the scan's.
+	execCh       chan tea.Msg
+	execDone     int
+	execTotal    int
+	lastExecuted string
 	// helpFor is the cleaner whose Description is currently shown in
 	// the help overlay (toggled by `?`). nil = panel hidden.
 	helpFor cleaner.Cleaner
@@ -72,6 +79,7 @@ func NewModel(ctx context.Context, r *runner.Runner, cs []cleaner.Cleaner, opts 
 		cleaners:  cs,
 		opts:      opts,
 		phase:     phaseScan,
+		expanded:  map[int]bool{},
 		scanTotal: len(cs),
 		beforeFS:  fsutil.FreeBytes("/"),
 	}
@@ -111,23 +119,23 @@ func waitForScan(ch chan runner.ScanResult) tea.Cmd {
 }
 
 func (m *Model) startExecute() tea.Cmd {
-	return func() tea.Msg {
-		results := m.runner.Execute(m.ctx, m.scanRes, nil)
-		// Reclaim snapshot-pinned space here, on the command goroutine,
-		// so the blocking tmutil call never stalls the UI loop. Skipped
-		// in dry-run, when --reclaim-snapshots=false, or when nothing
-		// was actually deleted. The thin target is bounded by what this
-		// run freed so older restore points survive.
-		var reclaimed int64
-		if m.opts.ReclaimSnapshots && !m.runner.IsDryRun() {
-			var freed int64
-			for _, r := range results {
-				freed += r.Result.BytesFreed
-			}
-			reclaimed = fsutil.ReclaimLocalSnapshots(m.ctx, "/", freed)
+	m.execTotal = 0
+	for _, s := range m.scanRes {
+		if slices.ContainsFunc(s.Findings, m.runner.WillRun) {
+			m.execTotal++
 		}
-		return execCompleteMsg{Results: results, SnapReclaimed: reclaimed}
 	}
+	m.execCh = make(chan tea.Msg, m.execTotal+1)
+	ch := m.execCh
+	go func() {
+		results := m.runner.Execute(m.ctx, m.scanRes, func(r runner.ExecResult) { ch <- execProgressMsg{r} })
+		ch <- execCompleteMsg{Results: results, SnapReclaimed: m.runner.ReclaimSnapshots(m.ctx, results)}
+	}()
+	return waitForExec(ch)
+}
+
+func waitForExec(ch chan tea.Msg) tea.Cmd {
+	return func() tea.Msg { return <-ch }
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -149,14 +157,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scanDone = m.scanTotal
 		m.phase = phaseSelect
 		return m, nil
+	case execProgressMsg:
+		m.execDone++
+		m.lastExecuted = msg.Result.Cleaner.Name()
+		return m, waitForExec(m.execCh)
 	case execCompleteMsg:
 		m.execRes = msg.Results
 		m.snapReclaimed = msg.SnapReclaimed
 		m.afterFS = fsutil.FreeBytes("/")
 		m.phase = phaseSummary
-		return m, nil
-	case errMsg:
-		m.err = msg.Err
 		return m, nil
 	}
 	return m, nil
@@ -204,8 +213,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	visible := m.visibleScans()
-	if len(visible) == 0 {
+	rows := m.rows()
+	if len(rows) == 0 {
 		if msg.String() == "enter" {
 			return m, tea.Quit
 		}
@@ -217,15 +226,24 @@ func (m *Model) handleSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cursor--
 		}
 	case "down", "j":
-		if m.cursor < len(visible)-1 {
+		if m.cursor < len(rows)-1 {
 			m.cursor++
 		}
 	case "?":
 		// Open help panel for the focused cleaner. We surface the
 		// cleaner's plain-language Description() so users learn what
 		// "risky" / what each cleaner actually does without quitting.
-		idx := visible[m.cursor]
-		m.helpFor = m.scanRes[idx].Cleaner
+		m.helpFor = m.scanRes[rows[m.cursor].scan].Cleaner
+	case "tab", "right", "l", "left", "h":
+		// List (or hide) the individual paths of the row's cleaner.
+		r := rows[m.cursor]
+		if len(m.scanRes[r.scan].Findings) < 2 {
+			return m, nil
+		}
+		m.expanded[r.scan] = !m.expanded[r.scan]
+		if r.finding >= 0 {
+			m.cursor -= r.finding + 1 // back to the parent; the children are gone
+		}
 	case "d":
 		// Toggle dry-run mid-session. Lets a user start with a real
 		// confirm in mind, then drop to preview-only at the last second
@@ -236,29 +254,24 @@ func (m *Model) handleSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// users couldn't otherwise discover from inside the TUI.
 		m.runner.SetSafe(!m.runner.UsesTombstone())
 	case " ":
-		// Toggle all approved flags for the cleaner at cursor.
-		idx := visible[m.cursor]
-		toggleApprovedForScan(&m.scanRes[idx])
+		// Toggle the path at the cursor, or all paths of the cleaner.
+		r := rows[m.cursor]
+		fs := m.scanRes[r.scan].Findings
+		if r.finding >= 0 {
+			fs = fs[r.finding : r.finding+1]
+		}
+		toggleApproved(fs)
 	case "a":
 		// Toggle approvedness across the whole list.
-		anyApproved := false
-		for _, i := range visible {
-			for _, f := range m.scanRes[i].Findings {
-				if f.Approved {
-					anyApproved = true
-					break
-				}
-			}
+		var all [][]cleaner.Finding
+		for _, s := range m.scanRes {
+			all = append(all, s.Findings)
 		}
-		for _, i := range visible {
-			for j := range m.scanRes[i].Findings {
-				m.scanRes[i].Findings[j].Approved = !anyApproved
-			}
-		}
+		toggleApproved(all...)
 	case "enter":
 		// Nothing ticked → nothing to confirm; ignore rather than walk
 		// the user through an empty "reclaim 0 B" confirm screen.
-		if !m.anyApproved() {
+		if !m.anyToRun() {
 			return m, nil
 		}
 		if m.opts.SkipConfirm {
@@ -270,51 +283,51 @@ func (m *Model) handleSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func toggleApprovedForScan(s *runner.ScanResult) {
-	anyApproved := false
-	for _, f := range s.Findings {
-		if f.Approved {
-			anyApproved = true
-			break
+// toggleApproved unticks all findings if any is ticked, else ticks them all.
+func toggleApproved(groups ...[]cleaner.Finding) {
+	anyApproved := slices.ContainsFunc(groups, func(fs []cleaner.Finding) bool {
+		return slices.ContainsFunc(fs, func(f cleaner.Finding) bool { return f.Approved })
+	})
+	for _, fs := range groups {
+		for i := range fs {
+			fs[i].Approved = !anyApproved
 		}
-	}
-	for i := range s.Findings {
-		s.Findings[i].Approved = !anyApproved
 	}
 }
 
-// visibleScans returns indices of scans that have findings to show.
-func (m *Model) visibleScans() []int {
-	var out []int
+// row is one selectable line: a cleaner (finding == -1) or, when that
+// cleaner is expanded, one of its paths.
+type row struct{ scan, finding int }
+
+// rows returns the selectable lines in display order.
+func (m *Model) rows() []row {
+	var out []row
 	for i, s := range m.scanRes {
-		if s.NotInstalled || s.BusyProcess != "" {
-			continue
-		}
 		if len(s.Findings) == 0 {
 			continue
 		}
-		out = append(out, i)
+		out = append(out, row{i, -1})
+		if m.expanded[i] {
+			for j := range s.Findings {
+				out = append(out, row{i, j})
+			}
+		}
 	}
 	return out
 }
 
-// anyApproved reports whether at least one finding is ticked.
-func (m *Model) anyApproved() bool {
-	for _, s := range m.scanRes {
-		for _, f := range s.Findings {
-			if f.Approved {
-				return true
-			}
-		}
-	}
-	return false
+// anyToRun reports whether at least one finding would be acted on.
+func (m *Model) anyToRun() bool {
+	return slices.ContainsFunc(m.scanRes, func(s runner.ScanResult) bool {
+		return slices.ContainsFunc(s.Findings, m.runner.WillRun)
+	})
 }
 
 func (m *Model) selectedBytes() int64 {
 	var n int64
 	for _, s := range m.scanRes {
 		for _, f := range s.Findings {
-			if f.Approved {
+			if m.runner.WillRun(f) {
 				n += f.Bytes
 			}
 		}
@@ -327,44 +340,43 @@ func (m *Model) View() string {
 	b.WriteString("  ")
 	b.WriteString(StyleAccent.Render(BannerMark))
 	b.WriteString(StyleDim.Render(BannerFade))
-	b.WriteString("\n  ")
-	b.WriteString(StyleMuted.Render(BannerTagline))
 	b.WriteString("\n\n")
+
+	// The help panel replaces the screen: there is rarely room for both.
+	if m.helpFor != nil {
+		b.WriteString(m.renderHelpPanel(m.helpFor))
+		return b.String()
+	}
 
 	switch m.phase {
 	case phaseScan:
 		b.WriteString(renderScan(m))
 	case phaseSelect:
-		b.WriteString(renderSelect(m))
+		b.WriteString(renderSelect(m, lipgloss.Height(b.String())-1))
+		b.WriteString("\n" + renderFooter(m))
 	case phaseConfirm:
 		b.WriteString(renderConfirm(m))
 	case phaseExecute:
 		b.WriteString(renderExecute(m))
 	case phaseSummary:
-		b.WriteString(renderSummary(m))
+		b.WriteString(renderSummary(m, lipgloss.Height(b.String())-1))
 	}
 
-	// Help overlay (? key) — sits between the list and the footer so
-	// the user sees the cleaner's plain-language description without
-	// quitting the TUI. Any key dismisses.
-	if m.helpFor != nil {
-		b.WriteString("\n\n")
-		b.WriteString(renderHelpPanel(m.helpFor))
-	}
-
-	// The footer's "Will free / predicted disk" math describes the
-	// upcoming run; after execution the summary shows measured numbers
-	// and the footer would contradict them. Drop it on summary.
-	if m.phase != phaseSummary {
-		b.WriteString("\n")
-		b.WriteString(renderFooter(m))
-	}
 	return b.String()
+}
+
+// wrap renders s in style, wrapped to the terminal width. Without it the
+// terminal cuts long lines off, and with them warnings and key hints.
+func (m *Model) wrap(style lipgloss.Style, s string) string {
+	if m.width > 0 {
+		style = style.Width(m.width - style.GetHorizontalBorderSize())
+	}
+	return style.Render(s)
 }
 
 // renderHelpPanel formats the focused cleaner's docs into a bordered
 // block. Lead with risk if risky — that's the question users have.
-func renderHelpPanel(c cleaner.Cleaner) string {
+func (m *Model) renderHelpPanel(c cleaner.Cleaner) string {
 	var inner strings.Builder
 	inner.WriteString(StyleTitle.Render(c.Name()))
 	inner.WriteString(StyleMuted.Render("  · " + string(c.Category())))
@@ -380,34 +392,26 @@ func renderHelpPanel(c cleaner.Cleaner) string {
 	inner.WriteString("\n")
 	inner.WriteString(c.Description())
 	inner.WriteString("\n\n")
+	inner.WriteString(StyleMuted.Render("Keys\n" +
+		"  space  pick            a  pick all or none\n" +
+		"  tab    list folders    d  preview on/off\n" +
+		"  enter  clean           s  undo on/off\n" +
+		"  q      quit"))
+	inner.WriteString("\n\n")
 	inner.WriteString(StyleMuted.Render("press any key to close"))
-	return StyleBanner.Render(inner.String())
+	return m.wrap(StyleBanner, inner.String())
 }
 
-// renderFooter shows two distinct, labelled values:
-//
-//	Will free  = sum of ticked rows (exactly what you see above)
-//	Disk free  = current state → resulting state (secondary context)
-//
-// Earlier versions led with "Predicted: <future free disk>" which confused
-// users on first run — the rows summed to ~10 GB but the headline said
-// 30 GB, leaving them unable to reconcile the math. The actionable
-// number (Will free) is now the headline; the disk-free delta is context.
+// renderFooter shows what enter would do, and the keys to get there. The
+// less common keys are listed in the ? panel.
 func renderFooter(m *Model) string {
-	selected := m.selectedBytes()
-	predicted := m.beforeFS + selected
-	var modeNote string
-	if m.runner != nil && m.runner.IsDryRun() {
-		modeNote = StyleAccent.Render("DRY RUN") + " — nothing will be deleted"
-	} else {
-		modeNote = StyleDanger.Render("LIVE") + " — files will be tombstoned/deleted"
+	mode := StyleDanger.Render("deletes for good")
+	if m.runner.UsesTombstone() {
+		mode = StyleAccent.Render(fmt.Sprintf("can be undone for %d days", m.runner.RetentionDays()))
 	}
-	line := fmt.Sprintf(
-		"Will free: %s   ·   Disk free: %s → %s   ·   %s",
-		StyleAccent.Render(HumanBytes(selected)),
-		StyleTitle.Render(HumanBytes(m.beforeFS)),
-		StyleAccent.Render(HumanBytes(predicted)),
-		modeNote,
-	)
-	return StyleFooter.Render(line)
+	if m.runner.IsDryRun() {
+		mode = StyleAccent.Render("preview, nothing is deleted")
+	}
+	return m.wrap(StyleFooter, "Selected "+StyleTitle.Render(HumanBytes(m.selectedBytes()))+" · "+mode+
+		"\nspace pick · enter clean · ? help · q quit")
 }

@@ -51,7 +51,7 @@ var glossaryEntries = []glossaryEntry{
 	{
 		Name:  "dry run",
 		Short: "Preview only — show what would happen, change nothing.",
-		Long:  "Pass --dry-run to preview without deleting. Default OFF: cruft deletes on confirm. The preview is for caution or scripting (e.g. `cruft run --all --dry-run --json | jq` to see reclaim without acting). In the TUI press `d` to toggle preview mid-session.",
+		Long:  "Pass --dry-run to preview without deleting. Default OFF: cruft asks, then deletes. The preview is for caution or scripting (e.g. `cruft run --all --dry-run --json | jq` to see reclaim without acting). In the TUI press `d` to toggle preview mid-session.",
 	},
 	{
 		Name:  "finding",
@@ -85,12 +85,12 @@ var glossaryEntries = []glossaryEntry{
 	{
 		Name:  "stale days",
 		Short: "How many idle days before a .terraform/ etc counts as cleanable. Default: 30.",
-		Long:  "IaC cleaners (terraform, terragrunt, pulumi) only flag directories whose parent project hasn't been touched in this long. Tune with --stale-days. Active projects are never touched.",
+		Long:  "terraform, terragrunt and project-artifacts only flag directories whose parent project hasn't been touched in this long. Tune with --stale-days. Active projects are never touched.",
 	},
 	{
 		Name:  "safe mode",
 		Short: "Route deletions through a 7-day recycle so `cruft restore` works.",
-		Long:  "Off by default — most of what cruft cleans regenerates on next use (npm cache, Xcode DerivedData, brew downloads), so the recycle is theatre and wastes disk. Opt in with --safe (CLI) or press `s` in the TUI when you want a real undo window. Restorable with `cruft restore <run-id>` until the next sweep (default 7 days, configurable with --tombstone-days). Risky cleaners that shell out (homebrew, docker) can't be recycled — the upstream tool unlinks files directly.",
+		Long:  "Off by default — most of what cruft cleans regenerates on next use (npm cache, Xcode DerivedData, brew downloads), so the recycle is theatre and wastes disk. Opt in with --safe (CLI) or press `s` in the TUI when you want a real undo window. Restorable with `cruft restore <run-id>` until the next sweep (default 7 days, configurable with --tombstone-days). Cleaners that run another tool (homebrew, docker, gomod, xcode-simulators) can't be undone, so safe mode skips them.",
 	},
 	{
 		Name:  "tombstone",

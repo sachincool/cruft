@@ -13,16 +13,16 @@ import (
 
 // RunSummary aggregates one past run from its JSONL log.
 type RunSummary struct {
-	RunID       string
-	Path        string
-	Entries     int
-	Successes   int
-	Failures    int
-	BytesFreed  int64
-	DryRun      bool
-	PerCleaner  map[string]int64
-	FirstAction string // RFC3339 timestamp of first entry
-	LastAction  string
+	RunID       string           `json:"run_id"`
+	Path        string           `json:"path"`
+	Entries     int              `json:"entries"`
+	Successes   int              `json:"successes"`
+	Failures    int              `json:"failures"`
+	BytesFreed  int64            `json:"bytes_freed"`
+	DryRun      bool             `json:"dry_run"`
+	PerCleaner  map[string]int64 `json:"per_cleaner"`
+	FirstAction string           `json:"first_action"` // RFC3339 timestamp of first entry
+	LastAction  string           `json:"last_action"`
 }
 
 // History reads all *.jsonl files in dir and returns one RunSummary
@@ -73,9 +73,16 @@ func summarise(path string) (RunSummary, error) {
 	// being hours earlier.
 	var first, last time.Time
 	for dec.More() {
-		var e cleaner.AuditEntry
+		var e struct {
+			cleaner.AuditEntry
+			// Logs written up to v0.3.1 used Go field names. The other
+			// fields still match because decoding ignores case.
+			OldDryRun bool `json:"DryRun"`
+		}
 		if err := dec.Decode(&e); err != nil {
-			return out, err
+			// A crash or full disk leaves a half-written last line; the
+			// entries before it are still a valid record.
+			break
 		}
 		out.Entries++
 		if e.Success {
@@ -91,7 +98,7 @@ func summarise(path string) (RunSummary, error) {
 		if e.Timestamp.After(last) {
 			last = e.Timestamp
 		}
-		if e.DryRun {
+		if e.DryRun || e.OldDryRun {
 			out.DryRun = true
 		}
 	}

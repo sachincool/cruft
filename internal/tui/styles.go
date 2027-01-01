@@ -7,13 +7,13 @@ package tui
 import "github.com/charmbracelet/lipgloss"
 
 var (
-	// Brand colours.
-	colorAccent = lipgloss.Color("#00FF66") // electric green — "freed"
-	colorWarn   = lipgloss.Color("#FFD400") // mustard — risky / heads-up
-	colorDanger = lipgloss.Color("#FF3B30") // red — destructive mode active
-	colorMuted  = lipgloss.Color("#6C6C6C")
-	colorDim    = lipgloss.Color("#444444")
-	colorFG     = lipgloss.Color("#FFFFFF")
+	// Brand colours, with darker variants for light terminal backgrounds.
+	colorAccent = lipgloss.AdaptiveColor{Light: "#007A33", Dark: "#00FF66"} // electric green — "freed"
+	colorWarn   = lipgloss.AdaptiveColor{Light: "#8A6100", Dark: "#FFD400"} // mustard — risky / heads-up
+	colorDanger = lipgloss.AdaptiveColor{Light: "#C4160A", Dark: "#FF3B30"} // red — destructive mode active
+	colorMuted  = lipgloss.AdaptiveColor{Light: "#6C6C6C", Dark: "#8A8A8A"}
+	colorDim    = lipgloss.AdaptiveColor{Light: "#BBBBBB", Dark: "#444444"}
+	colorFG     = lipgloss.AdaptiveColor{Light: "#000000", Dark: "#FFFFFF"}
 
 	StyleTitle  = lipgloss.NewStyle().Foreground(colorFG).Bold(true)
 	StyleAccent = lipgloss.NewStyle().Foreground(colorAccent).Bold(true)
@@ -21,14 +21,6 @@ var (
 	StyleDanger = lipgloss.NewStyle().Foreground(colorDanger).Bold(true)
 	StyleMuted  = lipgloss.NewStyle().Foreground(colorMuted)
 	StyleDim    = lipgloss.NewStyle().Foreground(colorDim)
-
-	StyleCategory = lipgloss.NewStyle().
-			Foreground(colorFG).
-			Bold(true).
-			MarginTop(1)
-
-	StyleCheckbox = lipgloss.NewStyle().Foreground(colorFG)
-	StyleRisky    = lipgloss.NewStyle().Foreground(colorWarn)
 
 	StyleBanner = lipgloss.NewStyle().
 			Foreground(colorFG).
@@ -49,7 +41,6 @@ var (
 			BorderTop(true).
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderForeground(colorDim).
-			PaddingTop(1).
 			MarginTop(1)
 )
 
@@ -59,11 +50,6 @@ var (
 // trailing fade ramp as the "eaten-away" metaphor. Two lines, not five
 // — keeps vertical room for actual content.
 const (
-	BannerMark    = "C R U F T"
-	BannerFade    = " ░▒▓"
-	BannerTagline = "decruft your laptop"
+	BannerMark = "C R U F T"
+	BannerFade = " ░▒▓"
 )
-
-// Mark is a single-character brand glyph for tight contexts
-// (compact summaries, error prefixes).
-const Mark = "▎"

@@ -11,7 +11,7 @@ make build        # bin/cruft
 make snapshot     # local goreleaser snapshot (validates release config)
 ```
 
-CI runs the same checks on darwin and linux for every PR.
+CI runs the same checks on macOS for every PR.
 
 ## The Cleaner interface (9 methods)
 
@@ -20,12 +20,12 @@ Every cleaner implements `cleaner.Cleaner` in `internal/cleaner/cleaner.go`:
 | method | does what |
 |---|---|
 | `Name() string` | unique slug, used in `cruft list`, `--name` args, etc. |
-| `Category() Category` | `lang` / `iac` / `container` / `system` |
+| `Category() Category` | `lang` / `iac` / `container` / `system` / `project` |
 | `Description() string` | one-paragraph plain-language doc shown in `cruft explain` and the TUI's `?` panel |
 | `Risky() bool` | true if findings stay unapproved by default |
 | `RiskReason() string` | one-line explanation of *why* it's risky; required when `Risky()` returns true |
 | `Detect(ctx) bool` | true if the underlying tool is installed and the cleaner is applicable |
-| `BusyProcesses() []string` | process names (matched by `pgrep -x`) that, when running, skip the cleaner this run |
+| `BusyProcesses() []string` | process names (matched by `pgrep`) that, when running, skip the cleaner this run |
 | `Scan(ctx, opts) ([]Finding, error)` | read-only; compute findings and reclaimable bytes |
 | `Execute(ctx, findings, opts) (Result, error)` | act on the approved subset; honour `opts.DryRun` |
 
@@ -44,7 +44,8 @@ Include these in the PR description:
 - `cruft explain <name>` output (paste it)
 - `cruft run <name> --dry-run` output on your machine, with sensitive paths redacted
 
-A worked example is in [`docs/cleaner-anatomy.md`](docs/cleaner-anatomy.md).
+For worked examples, read `internal/cleaner/lang/gem.go` (paths) and
+`internal/cleaner/system/homebrew.go` (shell-out).
 
 ## Design rules
 
@@ -61,8 +62,8 @@ These are the invariants. Break one only with strong justification.
   re-index", "may corrupt VM if running"), not a vague hedge.
 - **Shell-out cleaners can't be recycled.** If your cleaner shells out to
   `brew cleanup` / `docker prune` / similar, the upstream tool unlinks
-  files directly — `--safe` recycle has nothing to bury. Note this in
-  your `Description()`.
+  files directly — `--safe` recycle has nothing to bury. Set `ShellOut` on
+  the finding so safe mode skips it.
 - **Audit every action.** Every deletion (including dry-run) emits one
   JSON line via `opts.AuditLog.Record(...)`. The runner wires this up;
   use it.
@@ -74,7 +75,7 @@ These are the invariants. Break one only with strong justification.
   signs. Use BleachBit or similar.
 - Not cross-platform yet. Linux/WSL PRs are welcome but should land
   behind a build tag rather than runtime `if runtime.GOOS == ...` branching.
-- Not destructive by default. We delete on confirm; we do not auto-prune.
+- Not destructive by default. We ask first; we do not auto-prune.
 
 ## Voice & code style
 
@@ -89,6 +90,3 @@ These are the invariants. Break one only with strong justification.
 Use the bug report template. Reproductions beat descriptions; redact
 private paths before pasting.
 
-## Code of conduct
-
-By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

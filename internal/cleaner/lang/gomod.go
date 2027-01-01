@@ -4,7 +4,6 @@ import (
 	"context"
 	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/sachincool/cruft/internal/cleaner"
 	"github.com/sachincool/cruft/internal/fsutil"
@@ -47,64 +46,24 @@ func (goModCleaner) Scan(ctx context.Context, opts cleaner.ScanOpts) ([]cleaner.
 	if dir == "" {
 		return nil, nil
 	}
-	s, err := fsutil.Size(ctx, dir, opts.SamplePaths)
-	if err != nil || s.Bytes == 0 {
+	size, err := fsutil.Size(ctx, dir)
+	if err != nil || size == 0 {
 		return nil, err
 	}
-	samples := make([]cleaner.SamplePath, 0, len(s.SamplePaths))
-	for _, sp := range s.SamplePaths {
-		samples = append(samples, cleaner.SamplePath{Path: sp.Path, Bytes: sp.Bytes, LastModified: sp.LastModified})
-	}
 	return []cleaner.Finding{{
-		Path:         dir,
-		Bytes:        s.Bytes,
-		LastModified: s.LastModified,
-		Reason:       "go module cache (re-download next build)",
+		Path:   dir,
+		Bytes:  size,
+		Reason: "go module cache (re-download next build)",
 		// Cleaned via `go clean -modcache` (the cache is read-only on
-		// disk), so it can never be tombstoned — without this flag a
-		// --safe run would silently delete it for good while promising
-		// `cruft restore` works.
-		ShellOut:    true,
-		SamplePaths: samples,
+		// disk), so it can never be tombstoned; the flag makes the
+		// runner skip it in safe mode.
+		ShellOut: true,
 	}}, nil
 }
 
 func (goModCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
-	res := cleaner.Result{
-		Cleaner:  "gomod",
-		Findings: len(findings),
-		DryRun:   opts.DryRun,
-	}
-	for _, f := range findings {
-		entry := cleaner.AuditEntry{
-			Timestamp:  time.Now(),
-			RunID:      opts.RunID,
-			Cleaner:    "gomod",
-			Path:       f.Path,
-			Bytes:      f.Bytes,
-			DryRun:     opts.DryRun,
-			Tombstoned: false,
-		}
-		if opts.DryRun {
-			entry.Success = true
-			opts.AuditLog.Record(entry)
-			res.Succeeded++
-			res.BytesFreed += f.Bytes
-			continue
-		}
+	return cleaner.ExecuteEach(ctx, "gomod", findings, opts, func(cleaner.Finding) error {
 		// Go modcache files are read-only; the cleanest way is `go clean -modcache`.
-		cmd := exec.CommandContext(ctx, "go", "clean", "-modcache")
-		if err := cmd.Run(); err != nil {
-			entry.Error = err.Error()
-			opts.AuditLog.Record(entry)
-			res.Failed++
-			res.Errors = append(res.Errors, err)
-			continue
-		}
-		entry.Success = true
-		opts.AuditLog.Record(entry)
-		res.Succeeded++
-		res.BytesFreed += f.Bytes
-	}
-	return res, nil
+		return exec.CommandContext(ctx, "go", "clean", "-modcache").Run()
+	}), nil
 }

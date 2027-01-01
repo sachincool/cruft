@@ -5,19 +5,22 @@
 package tombstone
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/sachincool/cruft/internal/fsutil"
 )
 
 const (
 	manifestName = "manifest.jsonl"
+	expiresName  = "expires"
 	dirPerm      = 0o755
 )
 
@@ -76,11 +79,16 @@ func (s *Store) Bury(runID, cleaner, src string) (string, error) {
 
 // Restore moves every file from runID back to its original location.
 // Files whose original location is currently occupied are skipped and
-// returned in the skipped slice.
+// returned in the skipped slice. An entry that cannot be restored does not
+// stop the others; all such errors are joined in err.
 func (s *Store) Restore(runID string) (restored, skipped []string, err error) {
 	entries, err := s.readManifest(runID)
-	if err != nil {
+	if err != nil && len(entries) == 0 {
 		return nil, nil, err
+	}
+	var errs []error
+	if err != nil {
+		errs = append(errs, fmt.Errorf("tombstone: manifest is damaged, later entries are unknown: %w", err))
 	}
 	for _, e := range entries {
 		if _, err := os.Lstat(e.Src); err == nil {
@@ -88,25 +96,50 @@ func (s *Store) Restore(runID string) (restored, skipped []string, err error) {
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(e.Src), dirPerm); err != nil {
-			return restored, skipped, fmt.Errorf("tombstone: mkdir for restore: %w", err)
+			errs = append(errs, fmt.Errorf("tombstone: mkdir for restore: %w", err))
+			continue
 		}
 		if err := os.Rename(e.Dst, e.Src); err != nil {
 			if cerr := copyTree(e.Dst, e.Src); cerr != nil {
-				return restored, skipped, fmt.Errorf("tombstone: restore %s: %w", e.Src, cerr)
+				// Src did not exist before the copy, so this only drops the
+				// partial copy; otherwise a retry would skip it as occupied.
+				_ = os.RemoveAll(e.Src)
+				errs = append(errs, fmt.Errorf("tombstone: restore %s: %w", e.Src, cerr))
+				continue
 			}
 			_ = os.RemoveAll(e.Dst)
 		}
 		restored = append(restored, e.Src)
 	}
 	// If we restored everything, drop the run dir.
-	if len(skipped) == 0 {
+	if len(skipped) == 0 && len(errs) == 0 {
 		_ = os.RemoveAll(filepath.Join(s.BaseDir, runID))
 	}
-	return restored, skipped, nil
+	return restored, skipped, errors.Join(errs...)
 }
 
-// Sweep deletes runs older than the given retention. Returns the
-// run IDs that were swept.
+// Latest returns the newest run that can be restored, or "" if there is
+// none. Run IDs are timestamps, so they sort by age.
+func (s *Store) Latest() string {
+	manifests, _ := filepath.Glob(filepath.Join(s.BaseDir, "*", manifestName)) // sorted
+	if len(manifests) == 0 {
+		return ""
+	}
+	return filepath.Base(filepath.Dir(manifests[len(manifests)-1]))
+}
+
+// SetExpiry records when Sweep may delete runID, so a later invocation with
+// a shorter retention cannot cut short what this run promised.
+func (s *Store) SetExpiry(runID string, t time.Time) error {
+	dir := filepath.Join(s.BaseDir, runID)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, expiresName), []byte(t.UTC().Format(time.RFC3339)), 0o644)
+}
+
+// Sweep deletes expired runs. Runs without a recorded expiry (made by older
+// versions) expire after retention. Returns the run IDs that were swept.
 func (s *Store) Sweep(retention time.Duration) ([]string, error) {
 	if s.BaseDir == "" {
 		return nil, nil
@@ -118,7 +151,6 @@ func (s *Store) Sweep(retention time.Duration) ([]string, error) {
 		}
 		return nil, err
 	}
-	cutoff := time.Now().Add(-retention)
 	var swept []string
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -128,7 +160,13 @@ func (s *Store) Sweep(retention time.Duration) ([]string, error) {
 		if err != nil {
 			continue
 		}
-		if info.ModTime().Before(cutoff) {
+		expires := info.ModTime().Add(retention)
+		if b, err := os.ReadFile(filepath.Join(s.BaseDir, e.Name(), expiresName)); err == nil {
+			if t, err := time.Parse(time.RFC3339, string(b)); err == nil {
+				expires = t
+			}
+		}
+		if time.Now().After(expires) {
 			if err := os.RemoveAll(filepath.Join(s.BaseDir, e.Name())); err == nil {
 				swept = append(swept, e.Name())
 			}
@@ -139,8 +177,8 @@ func (s *Store) Sweep(retention time.Duration) ([]string, error) {
 
 // Size returns total bytes used by the tombstone directory.
 func (s *Store) Size() int64 {
-	bytes, _ := dirStats(s.BaseDir)
-	return bytes
+	n, _ := fsutil.Size(context.Background(), s.BaseDir)
+	return n
 }
 
 type manifestEntry struct {
@@ -236,22 +274,4 @@ func copyFile(src, dst string, info os.FileInfo) error {
 	// means the tombstone copy is incomplete and the source must not
 	// be deleted.
 	return out.Close()
-}
-
-func dirStats(path string) (int64, int) {
-	var bytes int64
-	var count int
-	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return nil
-		}
-		if d.Type().IsRegular() {
-			if fi, err := d.Info(); err == nil {
-				bytes += fi.Size()
-				count++
-			}
-		}
-		return nil
-	})
-	return bytes, count
 }
