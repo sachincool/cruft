@@ -1,92 +1,65 @@
 # VHS script for the README hero GIF.
 #
 # Install once:  brew install vhs
-# Render:        vhs docs/demo.tape   ->   assets/demo.gif
+# Render:        make build && vhs docs/demo.tape   ->   assets/demo.gif
 #
-# ~18s, three beats:
-#   1. cruft doctor                    — what's installed / busy / risky
-#   2. cruft gomod pip library-caches  — the TUI: scan, review, confirm
-#   3. cruft glossary safe-mode        — the tool documents itself
+# One beat: open cruft, skip one item, ask what it is, clean the rest.
 #
-# Beat 2 names three cleaners so the scan is instant on any machine —
-# a bare `cruft` scans all 25, and shell-outs like `brew cleanup` make
-# that take 15s+, which is dead air in a recording. Everything is
-# --dry-run, so nothing is deleted while recording.
+# It records in a throwaway home folder filled with empty files that only
+# claim a size, so no real paths show up and the numbers stay the same on
+# every machine. The short PATH hides brew and docker, which would look at
+# the real system. ($HOME, not ~: macOS bash expands the first ~ to the real
+# home.) --dry-run on top, so nothing is ever deleted.
 
 Output assets/demo.gif
 
 Set Theme "Catppuccin Mocha"
-Set FontSize 16
+Set FontSize 20
 Set Width 1180
-Set Height 720
-Set TypingSpeed 32ms
+Set Height 560
+Set TypingSpeed 60ms
 Set PlaybackSpeed 1.0
 Set Padding 28
 Set Margin 12
 Set MarginFill "#1a1a1a"
 Set Framerate 30
 
-# Clean single-chevron bash prompt. Set while hidden so the PATH line and
-# any shell-startup noise never make it into the recording.
 Hide
-Type "export PATH=$HOME/go/bin:$PATH"
+Type "export PATH=$PWD/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=$(cd $(mktemp -d) && pwd -P)"
+Enter
+Type "fake() { mkdir -p $HOME/$2 && truncate -s $1 $HOME/$2/data; }"
+Enter
+Type "fake 612m Library/Caches/pip; fake 1900m .gradle/caches"
+Enter
+Type "fake 3900m Library/Developer/Xcode/DerivedData; fake 24g .ollama/models"
+Enter
+Type "fake 1200m code/old-app/node_modules; touch -t 202601010000 ~/code/old-app/package.json"
 Enter
 Type `export PS1='\[\e[1;32m\]❯\[\e[0m\] '`
 Enter
-Type "clear"
+Type "cd; clear"
 Enter
+Sleep 500ms
 Show
 
-# --- Beat 1: doctor (what's installed, what's busy, what's risky) ---
-Type "cruft doctor"
+Type "cruft --dry-run"
 Sleep 400ms
 Enter
-Sleep 2500ms
+Sleep 3000ms
 
-Type "clear"
-Enter
-Sleep 200ms
-
-# --- Beat 2: the TUI, scoped to three cleaners for a snappy scan ---
-Type "cruft gomod pip library-caches --dry-run"
-Sleep 400ms
-Enter
-
-# Scan resolves to the select screen.
-Sleep 2200ms
-
-# Move the cursor so the viewer sees navigation and per-cleaner sizes.
+# Leave one out.
 Down
-Sleep 400ms
-Down
-Sleep 600ms
+Sleep 500ms
+Space
+Sleep 1000ms
 
-# Open the help panel on the focused cleaner, then dismiss it.
+# What is this?
 Type "?"
-Sleep 2000ms
+Sleep 3000ms
 Escape
-Sleep 500ms
+Sleep 800ms
 
-# Confirm, then watch the dry-run execute land on the summary.
 Enter
-Sleep 700ms
+Sleep 1800ms
 Type "y"
-Sleep 2600ms
-
-# Quit from the summary.
-Type "q"
-Sleep 500ms
-
-Type "clear"
-Enter
-Sleep 200ms
-
-# --- Beat 3: cruft documents itself ---
-Type "cruft glossary safe-mode"
-Sleep 400ms
-Enter
-Sleep 2800ms
-
-Type "clear"
-Enter
-Sleep 600ms
+Sleep 3500ms

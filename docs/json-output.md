@@ -3,12 +3,13 @@
 Use `--json` with non-interactive commands when CRUFT is part of scripts, reports, or workstation health checks.
 
 ```sh
-cruft run --all --json > cruft-report.json
+cruft run --all --yes --json > cruft-report.json
 cruft list --json
 cruft history --json
+cruft last --json
 ```
 
-## `cruft run --all --json`
+## `cruft run --all --yes --json`
 
 Example shape:
 
@@ -35,7 +36,7 @@ Field notes:
 - `bytes_freed` is best-effort and equals reclaimable bytes during dry-run.
 - `not_installed` means the cleaner's underlying tool/path was absent.
 - `busy_process` means CRUFT skipped the cleaner because a related process was running.
-- `errors` contains per-cleaner execution errors.
+- `errors` contains per-cleaner scan and execution errors, and why items were skipped.
 - Dry-run reports still include `succeeded` for findings that would be removed.
 
 ## Audit JSONL
@@ -57,3 +58,6 @@ Each line in the audit log is one action:
 ```
 
 Treat the schema as stable within a major version. New optional fields may be added over time.
+
+Logs and `cruft history --json` from v0.3.1 and earlier used Go-style names
+(`RunID`, `DryRun`). cruft still reads those logs.

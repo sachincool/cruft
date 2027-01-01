@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,7 +27,6 @@ type ScanResult struct {
 	Err          error
 	NotInstalled bool
 	BusyProcess  string // non-empty → skipped because this process is running
-	DurationMS   int64
 }
 
 // ExecResult adds the execute outcome to a ScanResult.
@@ -40,12 +40,16 @@ type Options struct {
 	MaxParallel  int
 	StaleDays    int
 	SearchRoots  []string
-	SamplePaths  int
 	DryRun       bool
 	UseTombstone bool
 	TombstoneDir string
-	AuditDir     string
-	Budget       int64 // bytes; 0 = unlimited
+	// RetentionDays is how long --safe deletions stay restorable.
+	RetentionDays int
+	// ReclaimSnapshots thins local snapshots after a live run so deleted
+	// space actually frees (--reclaim-snapshots).
+	ReclaimSnapshots bool
+	AuditDir         string
+	Budget           int64 // bytes; 0 = unlimited
 	// AutoApproveRisky controls whether findings from risky cleaners
 	// are pre-approved for execute. Default false — risky cleaners are
 	// still scanned (so they're visible in TUI/summary) but their
@@ -56,11 +60,10 @@ type Options struct {
 
 // Runner is the orchestrator. One instance per `cruft` invocation.
 type Runner struct {
-	opts      Options
-	runID     string
-	auditLog  *audit.Log
-	tombstone *tombstone.Store
-	budget    *Budget
+	opts     Options
+	runID    string
+	auditLog *audit.Log
+	budget   *Budget
 }
 
 // New constructs a runner. opts may be the zero value; sensible
@@ -72,8 +75,8 @@ func New(opts Options) (*Runner, error) {
 	if opts.StaleDays <= 0 {
 		opts.StaleDays = 30
 	}
-	if opts.SamplePaths <= 0 {
-		opts.SamplePaths = 5
+	if opts.RetentionDays <= 0 {
+		opts.RetentionDays = 7
 	}
 	// Millisecond precision: two invocations in the same second must not
 	// share an audit file or tombstone run dir.
@@ -90,9 +93,6 @@ func New(opts Options) (*Runner, error) {
 		}
 		r.auditLog = log
 	}
-	if opts.UseTombstone && opts.TombstoneDir != "" {
-		r.tombstone = tombstone.New(filepath.Join(opts.TombstoneDir))
-	}
 	return r, nil
 }
 
@@ -107,12 +107,12 @@ func (r *Runner) AuditPath() string {
 	return r.auditLog.Path()
 }
 
-// TombstoneRoot returns the per-run tombstone directory (or "" if disabled).
+// TombstoneRoot returns the per-run tombstone directory ("" unless in safe mode).
 func (r *Runner) TombstoneRoot() string {
-	if r.tombstone == nil {
+	if !r.opts.UseTombstone {
 		return ""
 	}
-	return filepath.Join(r.tombstone.BaseDir, r.runID)
+	return filepath.Join(r.opts.TombstoneDir, r.runID)
 }
 
 // Close releases the audit log.
@@ -138,10 +138,8 @@ func (r *Runner) Scan(ctx context.Context, cleaners []cleaner.Cleaner, progress 
 	for _, c := range cleaners {
 		c := c
 		pool.Go(ctx, func(ctx context.Context) error {
-			start := time.Now()
 			res := ScanResult{Cleaner: c}
 			defer func() {
-				res.DurationMS = time.Since(start).Milliseconds()
 				mu.Lock()
 				results[idxByName[c.Name()]] = res
 				mu.Unlock()
@@ -160,7 +158,6 @@ func (r *Runner) Scan(ctx context.Context, cleaners []cleaner.Cleaner, progress 
 			findings, err := c.Scan(ctx, cleaner.ScanOpts{
 				StaleDays:   r.opts.StaleDays,
 				SearchRoots: r.opts.SearchRoots,
-				SamplePaths: r.opts.SamplePaths,
 			})
 			if err != nil {
 				res.Err = err
@@ -172,7 +169,6 @@ func (r *Runner) Scan(ctx context.Context, cleaners []cleaner.Cleaner, progress 
 			// (set by --include-risky or --profile aggressive). The TUI
 			// can override either way per finding.
 			for i := range findings {
-				findings[i].Cleaner = c.Name()
 				if r.opts.AutoApproveRisky {
 					findings[i].Approved = true
 				} else {
@@ -212,7 +208,7 @@ func (r *Runner) Execute(ctx context.Context, scans []ScanResult, progress func(
 	pool := NewPool(parallel)
 	var mu sync.Mutex
 
-	// Filter scans down to those with at least one approved finding.
+	// Filter scans down to those with at least one finding to run.
 	type job struct {
 		idx      int
 		approved []cleaner.Finding
@@ -224,8 +220,11 @@ func (r *Runner) Execute(ctx context.Context, scans []ScanResult, progress func(
 		}
 		var ap []cleaner.Finding
 		for _, f := range s.Findings {
-			if f.Approved {
+			if r.WillRun(f) {
 				ap = append(ap, f)
+			} else if f.Approved {
+				results[i].Result.Skipped++
+				results[i].Result.Errors = []error{errNotRestorable}
 			}
 		}
 		if len(ap) > 0 {
@@ -238,36 +237,52 @@ func (r *Runner) Execute(ctx context.Context, scans []ScanResult, progress func(
 		auditSink = r.auditLog
 	}
 
+	if r.opts.UseTombstone && !r.opts.DryRun && len(jobs) > 0 {
+		// On failure the run still expires, by its modification time.
+		_ = tombstone.New(r.opts.TombstoneDir).SetExpiry(r.runID, time.Now().AddDate(0, 0, r.opts.RetentionDays))
+	}
+
 	for _, j := range jobs {
 		j := j
 		pool.Go(ctx, func(ctx context.Context) error {
 			if r.budget.Exhausted() {
 				mu.Lock()
 				results[j.idx].Result = cleaner.Result{
-					Cleaner: results[j.idx].Cleaner.Name(),
 					Skipped: len(j.approved),
 					Errors:  []error{errors.New("budget exhausted")},
-					DryRun:  r.opts.DryRun,
 				}
 				mu.Unlock()
+				if progress != nil {
+					progress(results[j.idx])
+				}
 				return nil
 			}
-			tombstoneDir := ""
-			useTomb := r.opts.UseTombstone && r.tombstone != nil
-			if useTomb {
-				tombstoneDir = r.TombstoneRoot()
+			// Scan checked this too, but the user may have started the tool
+			// while the confirm prompt was waiting.
+			if !r.opts.DryRun {
+				if busy := fsutil.AnyProcessRunning(ctx, results[j.idx].Cleaner.BusyProcesses()); busy != "" {
+					mu.Lock()
+					results[j.idx].BusyProcess = busy
+					results[j.idx].Result = cleaner.Result{
+						Skipped: len(j.approved),
+						Errors:  []error{fmt.Errorf("skipped: %s is running now", busy)},
+					}
+					mu.Unlock()
+					if progress != nil {
+						progress(results[j.idx])
+					}
+					return nil
+				}
 			}
 			start := time.Now()
 			res, err := results[j.idx].Cleaner.Execute(ctx, j.approved, cleaner.ExecOpts{
 				DryRun:       r.opts.DryRun,
-				UseTombstone: useTomb,
-				Tombstone:    tombstoneDir,
+				UseTombstone: r.opts.UseTombstone,
+				TombstoneDir: r.opts.TombstoneDir,
 				AuditLog:     auditSink,
 				RunID:        r.runID,
 			})
 			res.DurationMS = time.Since(start).Milliseconds()
-			res.DryRun = r.opts.DryRun
-			res.Tombstoned = useTomb
 			if err != nil {
 				res.Errors = append(res.Errors, err)
 			}
@@ -285,6 +300,45 @@ func (r *Runner) Execute(ctx context.Context, scans []ScanResult, progress func(
 	return results
 }
 
+// errNotRestorable marks findings that safe mode skipped.
+var errNotRestorable = errors.New("skipped: its own tool deletes the files, so --safe could not restore them")
+
+// WillRun reports whether Execute would act on f. In safe mode, approved
+// shell-out findings are left alone: the upstream tool deletes for good,
+// and safe mode promises that everything it removes can be restored.
+func (r *Runner) WillRun(f cleaner.Finding) bool {
+	return f.Approved && !(r.opts.UseTombstone && f.ShellOut)
+}
+
+// ReclaimSnapshots thins local snapshots on / that still hold the space
+// results freed, and returns the bytes recovered.
+func (r *Runner) ReclaimSnapshots(ctx context.Context, results []ExecResult) int64 {
+	if !r.WillReclaimSnapshots() {
+		return 0
+	}
+	return fsutil.ReclaimLocalSnapshots(ctx, "/", snapshotTarget(results))
+}
+
+// WillReclaimSnapshots reports whether a run now would end by thinning
+// snapshots. Dry runs free nothing, and safe mode only moves files.
+func (r *Runner) WillReclaimSnapshots() bool {
+	return r.opts.ReclaimSnapshots && !r.opts.DryRun && !r.opts.UseTombstone
+}
+
+// snapshotTarget sums what results freed on this volume.
+func snapshotTarget(results []ExecResult) int64 {
+	var freed int64
+	for _, x := range results {
+		if !slices.ContainsFunc(x.Findings, func(f cleaner.Finding) bool { return f.InVM }) {
+			freed += x.Result.BytesFreed
+		}
+	}
+	return freed
+}
+
+// RetentionDays is how long --safe deletions stay restorable.
+func (r *Runner) RetentionDays() int { return r.opts.RetentionDays }
+
 // IsDryRun reports whether the runner is in dry-run mode.
 func (r *Runner) IsDryRun() bool { return r.opts.DryRun }
 
@@ -297,19 +351,4 @@ func (r *Runner) UsesTombstone() bool { return r.opts.UseTombstone }
 func (r *Runner) SetDryRun(b bool) { r.opts.DryRun = b }
 
 // SetSafe enables/disables the tombstone safety net mid-session.
-// Lazily initialises the tombstone store the first time it's enabled.
-func (r *Runner) SetSafe(b bool) {
-	r.opts.UseTombstone = b
-	if b && r.tombstone == nil && r.opts.TombstoneDir != "" {
-		r.tombstone = tombstone.New(r.opts.TombstoneDir)
-	}
-}
-
-// SweepTombstone removes runs older than retention. Safe to call
-// before each new run.
-func (r *Runner) SweepTombstone(retention time.Duration) ([]string, error) {
-	if r.tombstone == nil {
-		return nil, nil
-	}
-	return r.tombstone.Sweep(retention)
-}
+func (r *Runner) SetSafe(b bool) { r.opts.UseTombstone = b }

@@ -15,11 +15,9 @@ func init() {
 			"~/Library/Application Support/Code/logs",
 		},
 		DetectAnyPath: true,
-		// VS Code's main process is named "Electron" on macOS, and the
-		// helpers are "Code Helper (Renderer)" etc. — the old exact
-		// matches "Code"/"Code Helper" never fired, so caches were
-		// deleted under a running editor.
-		BusyProcs: []string{"Electron", "Code Helper (Renderer)", "Code Helper (GPU)", "Code Helper (Plugin)"},
+		// VS Code's main process is "Code" in current releases and was
+		// "Electron" in older ones.
+		BusyProcs: []string{"Code", "Electron", "Code Helper (Renderer)", "Code Helper (GPU)", "Code Helper (Plugin)"},
 		Reason:    "VS Code transient caches",
 	})
 }

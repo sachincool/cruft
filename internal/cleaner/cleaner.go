@@ -17,6 +17,12 @@ const (
 	CategoryProject   Category = "project"
 )
 
+// Categories lists every category in display order. The list, the TUI and
+// All() share it so the on-screen order and the cursor order cannot differ.
+var Categories = []Category{
+	CategoryLangPkg, CategoryIaC, CategoryContainer, CategorySystem, CategoryProject,
+}
+
 func (c Category) Title() string {
 	switch c {
 	case CategoryLangPkg:
@@ -33,29 +39,22 @@ func (c Category) Title() string {
 	return string(c)
 }
 
-// SamplePath is one concrete file or directory the cleaner would remove,
-// surfaced to the user for transparency in the TUI review screen.
-type SamplePath struct {
-	Path         string
-	Bytes        int64
-	LastModified time.Time
-}
-
 // Finding is one unit of reclaimable space the cleaner has identified.
 // A single cleaner can return many findings (e.g. terraform returns one
 // per stale .terraform/ directory found).
 type Finding struct {
-	Cleaner      string
-	Path         string
-	Bytes        int64
-	LastModified time.Time
-	Reason       string
-	Risky        bool
+	Path   string
+	Bytes  int64
+	Reason string
+	Risky  bool
 	// ShellOut signals this finding will be cleaned via a shell command
-	// (e.g. `brew cleanup`, `docker system prune`) rather than file deletion.
-	// Shell-out findings cannot be tombstoned.
-	ShellOut    bool
-	SamplePaths []SamplePath
+	// (e.g. `brew cleanup`, `docker image prune`) rather than file deletion.
+	// Shell-out findings cannot be tombstoned, so the runner skips them
+	// in safe mode.
+	ShellOut bool
+	// InVM signals the space lives inside a VM's disk image, so cleaning
+	// it frees nothing on the Mac's own volume right away.
+	InVM bool
 	// Approved is set by the review/select phase. Runner only executes
 	// findings whose Approved=true.
 	Approved bool
@@ -63,7 +62,6 @@ type Finding struct {
 
 // Result is the outcome of executing a cleaner's approved findings.
 type Result struct {
-	Cleaner    string
 	BytesFreed int64 // best-effort; matches Finding.Bytes on success
 	Findings   int
 	Succeeded  int
@@ -71,25 +69,21 @@ type Result struct {
 	Skipped    int
 	DurationMS int64
 	Errors     []error
-	Tombstoned bool // true if findings were moved to tombstone rather than deleted
-	DryRun     bool
 }
 
 // ScanOpts are the runtime options passed to Cleaner.Scan.
 type ScanOpts struct {
 	StaleDays   int
-	SearchRoots []string // for IaC cleaners that walk a directory tree
-	SamplePaths int      // how many top-N paths to attach per finding (0 = none)
+	SearchRoots []string // for cleaners that walk project trees
 }
 
 // ExecOpts are the runtime options passed to Cleaner.Execute.
 type ExecOpts struct {
 	DryRun       bool
 	UseTombstone bool
-	// Tombstone is the absolute directory under which removed files
-	// should be moved when UseTombstone=true. Cleaners that operate via
-	// shell-out can ignore this; they have no choice but to unlink.
-	Tombstone string
+	// TombstoneDir is the tombstone store that receives removed files
+	// (under RunID) when UseTombstone=true.
+	TombstoneDir string
 	// AuditLog receives one entry per file action. Never nil; runner
 	// supplies a no-op when audit is disabled.
 	AuditLog AuditSink
@@ -103,15 +97,15 @@ type AuditSink interface {
 }
 
 type AuditEntry struct {
-	Timestamp  time.Time
-	RunID      string
-	Cleaner    string
-	Path       string
-	Bytes      int64
-	DryRun     bool
-	Tombstoned bool
-	Success    bool
-	Error      string
+	Timestamp  time.Time `json:"timestamp"`
+	RunID      string    `json:"run_id"`
+	Cleaner    string    `json:"cleaner"`
+	Path       string    `json:"path"`
+	Bytes      int64     `json:"bytes"`
+	DryRun     bool      `json:"dry_run"`
+	Tombstoned bool      `json:"tombstoned"`
+	Success    bool      `json:"success"`
+	Error      string    `json:"error"`
 }
 
 // Cleaner is implemented by every cleanup module.

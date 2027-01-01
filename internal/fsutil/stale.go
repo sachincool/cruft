@@ -9,13 +9,19 @@ import (
 	"time"
 )
 
+// skipDirs are bulky dependency and build directories that say nothing
+// about project activity and hold no projects of their own.
+var skipDirs = map[string]bool{
+	"node_modules": true, ".git": true, "vendor": true,
+	"target": true, "build": true, "dist": true, "Pods": true,
+}
+
 // StaleDir is a directory matching some criterion ("named .terraform/")
 // whose parent project has not been touched recently.
 type StaleDir struct {
-	Path             string // absolute path to the matching directory
-	ProjectDir       string // parent project root
-	NewestProjectMod time.Time
-	AgeDays          int
+	Path       string // absolute path to the matching directory
+	ProjectDir string // parent project root
+	AgeDays    int
 }
 
 // FindStaleDirs walks each search root, finds every directory whose
@@ -37,24 +43,20 @@ func FindStaleDirs(
 	staleDays int,
 ) ([]StaleDir, error) {
 	threshold := time.Now().AddDate(0, 0, -staleDays)
+	library, _ := os.Stat(filepath.Join(HomeDir(), "Library")) // nil if absent
 	var out []StaleDir
 
-	skipDirs := map[string]bool{
-		"node_modules": true,
-		".git":         true,
-		"vendor":       true,
-		"target":       true,
-		"build":        true,
-		"dist":         true,
-		"Pods":         true,
-	}
-
 	for _, root := range searchRoots {
-		root = Expand(root)
-		if !Exists(root) {
-			continue
+		// Resolve the root: WalkDir does not enter a symlinked one, and
+		// findings need absolute paths.
+		root, err := filepath.Abs(Expand(root))
+		if err != nil {
+			return out, err
 		}
-		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+		if root, err = filepath.EvalSymlinks(root); err != nil {
+			continue // does not exist
+		}
+		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
 			if werr != nil {
 				return nil
 			}
@@ -82,14 +84,22 @@ func FindStaleDirs(
 				if newest.Before(threshold) {
 					age := int(time.Since(newest).Hours() / 24)
 					out = append(out, StaleDir{
-						Path:             p,
-						ProjectDir:       project,
-						NewestProjectMod: newest,
-						AgeDays:          age,
+						Path:       p,
+						ProjectDir: project,
+						AgeDays:    age,
 					})
 				}
 				// Don't descend into the matched dir; nothing useful there.
 				return filepath.SkipDir
+			}
+			// ~/Library holds installed apps' own node_modules etc, not
+			// projects — even when the user points --search-root at ~.
+			// Compared by identity: a root can spell the home folder in
+			// other ways (case, /System/Volumes/Data).
+			if p != root && library != nil && strings.EqualFold(name, "Library") {
+				if fi, err := d.Info(); err == nil && os.SameFile(fi, library) {
+					return filepath.SkipDir
+				}
 			}
 			// Skip common bulky / irrelevant dirs.
 			if skipDirs[name] {
@@ -117,10 +127,6 @@ func FindStaleDirs(
 // is never older than what the markers already prove.
 func newestActivity(ctx context.Context, projectDir, ignoreDir string, threshold, seed time.Time) time.Time {
 	newest := seed
-	skipDirs := map[string]bool{
-		"node_modules": true, ".git": true, "vendor": true,
-		"target": true, "build": true, "dist": true, "Pods": true,
-	}
 	_ = filepath.WalkDir(projectDir, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return nil

@@ -1,6 +1,8 @@
 package all_test
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sachincool/cruft/internal/cleaner"
@@ -57,6 +59,27 @@ func TestExpectedCleanersAreRegistered(t *testing.T) {
 	for _, name := range want {
 		if cleaner.ByName(name) == nil {
 			t.Fatalf("expected cleaner %q to be registered", name)
+		}
+	}
+}
+
+// These directories mix rebuildable caches with things users made or
+// installed, so no cleaner may own them (or a parent) as a whole.
+func TestNoCleanerOwnsMixedDirectories(t *testing.T) {
+	for _, c := range cleaner.All() {
+		p, ok := c.(*cleaner.PathCleaner)
+		if !ok {
+			continue
+		}
+		for _, path := range p.Paths {
+			for _, mixed := range []string{".pub-cache", "Library/Caches/JetBrains", ".cargo", ".gradle"} {
+				if strings.HasSuffix(strings.TrimRight(path, "/"), "/"+mixed) {
+					t.Errorf("%s owns %s", c.Name(), path)
+				}
+			}
+			if filepath.Base(path) == "LocalHistory" {
+				t.Errorf("%s deletes JetBrains Local History", c.Name())
+			}
 		}
 	}
 }

@@ -278,8 +278,8 @@ const SceneB: React.FC = () => {
           </div>
           <div style={{ fontSize: 28, color: C.dim, marginBottom: 26 }}>
             {scanning
-              ? `${spin} scanning 57 cleaners in parallel…`
-              : "✓ scan complete — 57 cleaners, 6 with reclaimable space"}
+              ? `${spin} scanning…`
+              : "✓ scan complete — 6 things to clean"}
           </div>
 
           {ROWS.map((r, i) => {

@@ -2,14 +2,14 @@ package runner
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
 )
 
-// Budget tracks bytes reclaimed against an optional cap. Calls to
-// Add return true while there's room left; false once the cap is met.
-// A zero Cap means unlimited.
+// Budget tracks bytes reclaimed against an optional cap.
+// A zero cap means unlimited.
 type Budget struct {
 	cap   int64
 	freed atomic.Int64
@@ -17,28 +17,14 @@ type Budget struct {
 
 func NewBudget(cap int64) *Budget { return &Budget{cap: cap} }
 
-// Add records bytes freed; returns false if the cap has been reached.
-func (b *Budget) Add(bytes int64) bool {
-	if b == nil || b.cap <= 0 {
-		if b != nil {
-			b.freed.Add(bytes)
-		}
-		return true
-	}
-	b.freed.Add(bytes)
-	return b.freed.Load() < b.cap
-}
+// Add records bytes freed.
+func (b *Budget) Add(bytes int64) { b.freed.Add(bytes) }
 
 // Limited reports whether a byte cap is set at all.
-func (b *Budget) Limited() bool { return b != nil && b.cap > 0 }
+func (b *Budget) Limited() bool { return b.cap > 0 }
 
 // Exhausted returns true if the cap has been reached.
-func (b *Budget) Exhausted() bool {
-	if b == nil || b.cap <= 0 {
-		return false
-	}
-	return b.freed.Load() >= b.cap
-}
+func (b *Budget) Exhausted() bool { return b.Limited() && b.freed.Load() >= b.cap }
 
 // ParseSize parses strings like "5GB", "500MB", "1.5G", "200000" (raw bytes).
 func ParseSize(s string) (int64, error) {
@@ -62,13 +48,22 @@ func ParseSize(s string) (int64, error) {
 			if err != nil {
 				return 0, fmt.Errorf("invalid size %q: %w", s, err)
 			}
-			return int64(f * m.mul), nil
+			return toBytes(s, f*m.mul)
 		}
 	}
 	// Bare number → bytes.
 	f, err := strconv.ParseFloat(upper, 64)
 	if err != nil {
 		return 0, fmt.Errorf("invalid size %q: %w", s, err)
+	}
+	return toBytes(s, f)
+}
+
+// toBytes rejects sizes that are not a positive int64. A cap of 0 or less
+// means "unlimited" to Budget, the opposite of what such an input asks for.
+func toBytes(s string, f float64) (int64, error) {
+	if !(f >= 1 && f < math.MaxInt64) {
+		return 0, fmt.Errorf("invalid size %q: must be more than 0", s)
 	}
 	return int64(f), nil
 }

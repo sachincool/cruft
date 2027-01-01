@@ -56,7 +56,7 @@ every terminal font.
 │ before   ██████████████████████   47 GB  │   █   █▀▀▄ █  █ █▀▀  █    ░▒
 │  after   █████▓▒░░░░░░░░░░░░░░░   12 GB  │   ▀▀▀ ▀  ▀ ▀▀▀▀ ▀    ▀     ░
 └──────────────────────────────────────────┘   decruft your dev laptop.
-                  −35 GB freed                 one binary · 25 cleaners · macOS
+                  −35 GB freed                 one binary · 56 cleaners · macOS
 ```
 
 Width: 79 cols. Height: 5 rows. The before/after bar is the visual hook —
@@ -72,119 +72,53 @@ the rendered README.
 
 ```text
 $ cruft doctor
+  cargo                  ready
+  gradle                 in use (java)
+  maven                  risky · re-downloads every Maven dep on next build (slow on poor networks)
+  npm                    in use (node)
+  pip                    ready
+  trash                  risky · deleted files are gone for good unless you use --safe
+  xcode-derived          ready
 
-Legend  ready = safe to clean  ·  in use = skipped (a process is running)
-        risky = unchecked by default; run `cruft explain <name>` for why
-
-  pnpm                    ready
-  npm                     in use (node)
-  yarn                    not installed
-  cargo                   ready
-  gomod                   ready
-  pip                     ready
-  gem                     not installed
-  gradle                  in use (java)
-  maven                   ready risky · re-downloads every Maven dep on next build
-  pulumi                  ready
-  terraform               ready
-  terragrunt              not installed
-  docker                  ready
-  docker-volumes          ready risky · anonymous volumes often hold db/state
-  colima                  ready
-  homebrew                ready
-  library-caches          ready
-  vscode                  in use (Electron)
-  jetbrains-caches        ready
-  xcode-derived           ready
-  xcode-archives          ready risky · may be needed for App Store submissions
-  xcode-simulators        ready
-  slack                   in use (Slack)
-  trash                   ready risky · unrecoverable unless tombstone is on
-
-Search roots:
-  /Users/you
-  /Users/you/code
-
-Tombstone size: 0 B
-Tip: `cruft glossary <term>` defines any word here · `cruft explain <name>`
+49 more not installed here.
 ```
 
-### 3b. TUI select screen (mid-session)
+### 3b. TUI select screen
 
 ```text
   C R U F T ░▒▓
-  decruft your laptop
 
 What to clean
-space toggle · a toggle-all · ? what is this · d preview · s safe-mode · enter confirm · q quit
 
-  [d] preview off   [s] safe-mode ON (7d recycle)
+LANGUAGE PACKAGE CACHES
+▶ [✓] cargo                  2.7 GB
+  [✓] pip                    612 MB
+  [ ] maven                  430 MB  risky
 
-LANGUAGE / PACKAGE
-  [✓] pnpm                 4.1 GB     /Users/you/Library/pnpm/store
-▶ [✓] cargo                2.7 GB     target/ across 9 repos
-  [✓] gomod                1.8 GB     GOMODCACHE
-  [✓] pip                  612 MB     ~/Library/Caches/pip
-  [ ] maven                430 MB !   re-downloads every Maven dep on next build
+SYSTEM & APPS
+  [✓] xcode-derived          3.9 GB
 
-CONTAINER
-  [✓] docker               6.2 GB     images, build cache, stopped containers
-  [ ] docker-volumes       1.1 GB !   anonymous volumes often hold db/state
+PROJECT BUILD ARTIFACTS
+  [✓] project-artifacts      1.2 GB  3 folders, tab to list
 
-SYSTEM
-  [✓] xcode-derived        3.9 GB     DerivedData
-  [✓] xcode-simulators     2.4 GB     14 unavailable runtimes
-  [✓] homebrew             880 MB     brew cleanup -s
-  [✓] library-caches       310 MB     6 vetted subdirs
-  [ ] xcode-archives       2.1 GB !   used for App Store / crash symbolication
-  [ ] trash                740 MB !   unrecoverable after delete unless tombstoned
+Skipped, in use: npm, gradle
 
-·  3 not installed   ·  2 already clean   ·  4 skipped (in use)
-
-──────────────────────────────────────────────────────────────────────
-selected: 22.9 GB across 9 cleaners                       enter confirm
+────────────────────────────────────────────────────────────────────────────────
+Selected 8.4 GB · deletes for good
+space pick · enter clean · ? help · q quit
 ```
 
 ### 3c. Summary after a real run
 
 ```text
-cruft summary  (live)
-
-  ✓ pnpm                   4.1 GB
   ✓ cargo                  2.7 GB
-  ✓ gomod                  1.8 GB
   ✓ pip                    612 MB
-  ✓ docker                 6.2 GB
   ✓ xcode-derived          3.9 GB
-  ✓ xcode-simulators       2.4 GB
-  ✓ homebrew               880 MB
-  ✓ library-caches         310 MB
+  ✓ project-artifacts      1.2 GB
 
-⚠  3.9 GB more available from risky cleaners (not executed):
-    xcode-archives         2.1 GB   · may be needed for App Store submissions
-    docker-volumes         1.1 GB   · anonymous volumes often hold db/state
-    trash                  740 MB   · unrecoverable after delete unless tombstoned
-    to also clean these, re-run with `--include-risky` or `--profile aggressive`
-
-⏸  skipped because a related tool is running:
-    npm (node in use)
-    gradle (java in use)
-    colima (colima in use)
-    vscode (Code in use)
-    slack (Slack in use)
-    re-run after the tool exits to capture this reclaim.
-
-not installed on this machine: yarn, gem, terragrunt
-
-Total: 22.9 GB
-Audit log: ~/.local/share/cruft/runs/20260531T084217Z.jsonl
-Tombstone: ~/.local/share/cruft/tombstone  (restore with `cruft restore 20260531T084217Z`)
-
-What's next
-  cruft restore 20260531T084217Z   undo this run (within 7 days)
-  cruft last                       per-cleaner detail for this run
-  cruft history                    all past runs
-  cruft                            run again
+Deleted 8.4 GB. Free space: 20 GB → 28.4 GB
+Risky, not cleaned: maven (430 MB). Add `--include-risky` to clean them.
+Skipped, in use: npm (node), gradle (java)
 ```
 
 ---

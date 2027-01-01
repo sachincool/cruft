@@ -3,6 +3,7 @@ package container
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -18,28 +19,41 @@ func init() { cleaner.Register(&dockerCleaner{}) }
 func (dockerCleaner) Name() string               { return "docker" }
 func (dockerCleaner) Category() cleaner.Category { return cleaner.CategoryContainer }
 func (dockerCleaner) Description() string {
-	return "Docker dangling images, stopped containers, unused networks, and build cache. Volumes are NOT touched (see docker-volumes)."
+	return "Docker dangling images and build cache. Containers, networks and volumes are NOT touched (see docker-volumes). Skipped when the active Docker context is a remote host."
 }
 func (dockerCleaner) Risky() bool             { return false }
 func (dockerCleaner) RiskReason() string      { return "" }
 func (dockerCleaner) BusyProcesses() []string { return nil }
 
 func (dockerCleaner) Detect(ctx context.Context) bool {
+	return localDockerReady(ctx)
+}
+
+// localDockerReady reports whether docker talks to a running daemon on this
+// machine. The CLI follows the active context, which may be a shared or
+// production host; pruning that is never what a laptop cleaner should do.
+func localDockerReady(ctx context.Context) bool {
 	if !fsutil.CommandExists("docker") {
 		return false
 	}
+	// A wedged daemon accepts the connection and never answers.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	host := os.Getenv("DOCKER_HOST")
+	if host == "" {
+		out, err := exec.CommandContext(ctx, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+		if err != nil {
+			return false
+		}
+		host = strings.TrimSpace(string(out))
+	}
 	// docker info exits non-zero if the daemon isn't running.
-	cmd := exec.CommandContext(ctx, "docker", "info")
-	return cmd.Run() == nil
-}
-
-type dockerDFItem struct {
-	Type        string
-	Reclaimable string
+	return strings.HasPrefix(host, "unix://") &&
+		exec.CommandContext(ctx, "docker", "info").Run() == nil
 }
 
 // danglingImageBytes sums the sizes of dangling images — the only
-// images `docker system prune -f` removes. Best effort; shared layers
+// images `docker image prune -f` removes. Best effort; shared layers
 // may be counted more than once.
 func danglingImageBytes(ctx context.Context) int64 {
 	out, err := exec.CommandContext(ctx, "docker", "images",
@@ -65,16 +79,14 @@ func (dockerCleaner) Scan(ctx context.Context, opts cleaner.ScanOpts) ([]cleaner
 		if line == "" {
 			continue
 		}
-		var item dockerDFItem
+		var item struct{ Type, Reclaimable string }
 		if err := json.Unmarshal([]byte(line), &item); err != nil {
 			continue
 		}
-		// Only count what `docker system prune -f` actually frees.
-		// "Local Volumes" are never pruned here (and are docker-volumes'
-		// row — counting them double-counts AND overpromises). The
-		// "Images" row counts every unused image, but prune only removes
-		// dangling ones — estimate those separately below.
-		if item.Type == "Local Volumes" || item.Type == "Images" {
+		// Only count what Execute actually frees. The "Images" row counts
+		// every unused image, but prune only removes dangling ones —
+		// estimate those separately below.
+		if item.Type != "Build Cache" {
 			continue
 		}
 		// Reclaimable looks like "1.2GB" or "850MB (50%)".
@@ -87,40 +99,21 @@ func (dockerCleaner) Scan(ctx context.Context, opts cleaner.ScanOpts) ([]cleaner
 	return []cleaner.Finding{{
 		Path:     "docker:reclaimable",
 		Bytes:    bytes,
-		Reason:   "dangling images, stopped containers, unused networks, build cache",
+		Reason:   "dangling images, build cache",
 		ShellOut: true,
+		InVM:     true,
 	}}, nil
 }
 
 func (dockerCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
-	res := cleaner.Result{Cleaner: "docker", Findings: len(findings), DryRun: opts.DryRun}
-	for _, f := range findings {
-		entry := cleaner.AuditEntry{
-			Timestamp: time.Now(), RunID: opts.RunID, Cleaner: "docker",
-			Path: f.Path, Bytes: f.Bytes, DryRun: opts.DryRun,
+	return cleaner.ExecuteEach(ctx, "docker", findings, opts, func(cleaner.Finding) error {
+		// Not `system prune`: that also deletes stopped containers, and
+		// with them any data written inside the container.
+		if err := exec.CommandContext(ctx, "docker", "image", "prune", "-f").Run(); err != nil {
+			return err
 		}
-		if opts.DryRun {
-			entry.Success = true
-			opts.AuditLog.Record(entry)
-			res.Succeeded++
-			res.BytesFreed += f.Bytes
-			continue
-		}
-		// `docker system prune -f`: removes stopped containers, dangling
-		// images, unused networks, build cache. Does NOT touch volumes.
-		if err := exec.CommandContext(ctx, "docker", "system", "prune", "-f").Run(); err != nil {
-			entry.Error = err.Error()
-			opts.AuditLog.Record(entry)
-			res.Failed++
-			res.Errors = append(res.Errors, err)
-			continue
-		}
-		entry.Success = true
-		opts.AuditLog.Record(entry)
-		res.Succeeded++
-		res.BytesFreed += f.Bytes
-	}
-	return res, nil
+		return exec.CommandContext(ctx, "docker", "builder", "prune", "-f").Run()
+	}), nil
 }
 
 // parseDockerSize converts "1.2GB", "850MB (50%)" etc. to bytes.
@@ -133,42 +126,5 @@ func parseDockerSize(s string) int64 {
 	if i := strings.Index(s, "("); i > 0 {
 		s = s[:i]
 	}
-	if s == "" || s == "0B" {
-		return 0
-	}
-	multipliers := []struct {
-		suffix string
-		mul    float64
-	}{{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"kB", 1e3}, {"B", 1}}
-	for _, m := range multipliers {
-		if strings.HasSuffix(s, m.suffix) {
-			num := strings.TrimSuffix(s, m.suffix)
-			f := parseFloat(num)
-			return int64(f * m.mul)
-		}
-	}
-	return 0
-}
-
-func parseFloat(s string) float64 {
-	var out float64
-	var frac float64
-	var fracPow float64 = 1
-	inFrac := false
-	for _, r := range s {
-		if r == '.' {
-			inFrac = true
-			continue
-		}
-		if r < '0' || r > '9' {
-			break
-		}
-		if inFrac {
-			fracPow *= 10
-			frac = frac*10 + float64(r-'0')
-		} else {
-			out = out*10 + float64(r-'0')
-		}
-	}
-	return out + frac/fracPow
+	return fsutil.ParseDecimalSize(s)
 }

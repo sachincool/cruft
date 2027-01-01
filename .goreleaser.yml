@@ -53,7 +53,7 @@ changelog:
 homebrew_casks:
   - name: cruft
     homepage: https://github.com/sachincool/cruft
-    description: "Decruft your dev laptop. 25 cleaners, deletes on confirm, --safe for 7-day undo."
+    description: "Decruft your dev laptop. 56 cleaners, asks before deleting, --safe for 7-day undo."
     repository:
       owner: sachincool
       name: homebrew-tap
@@ -80,7 +80,7 @@ homebrew_casks:
     caveats: |
       cruft is macOS-only for now.
         cruft                 # interactive TUI
-        cruft run --all       # non-interactive
-        cruft glossary        # define every term cruft uses
+        cruft run --all       # no picker, asks once
+        cruft restore         # undo the last --safe run
       Audit logs: ~/.local/share/cruft/runs/
       Recycle (--safe only):   ~/.local/share/cruft/tombstone/

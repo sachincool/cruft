@@ -12,7 +12,7 @@
 
 <p align="center"><b>cruft finds every one, shows you why each is safe to delete, and clears only what you tick.</b></p>
 
-<p align="center">one Go binary · 57 cleaners · deletes on confirm · <code>--safe</code> for 7-day undo · macOS</p>
+<p align="center">one Go binary · 56 cleaners · asks before deleting · <code>--safe</code> for 7-day undo · macOS</p>
 
 <p align="center">
   <a href="https://github.com/sachincool/cruft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/sachincool/cruft/actions/workflows/ci.yml/badge.svg"></a>
@@ -63,24 +63,18 @@ go install github.com/sachincool/cruft/cmd/cruft@latest
 ## Use it
 
 ```sh
-cruft                          # interactive TUI: pick, confirm, done
-cruft run --all                # non-interactive, deletes on confirm
-cruft run --all --dry-run      # preview only, changes nothing
-cruft run --all --safe         # delete via 7-day recycle (`cruft restore` works)
-
-cruft doctor                   # what's installed, what's busy
-cruft explain xcode-derived    # what one cleaner actually does
-cruft glossary                 # define every term cruft uses
-cruft last                     # what the last run did
+cruft                 # pick what to clean
+cruft run --all       # clean everything safe
+cruft restore         # undo the last --safe run
 ```
 
-Three keys you'll use in the TUI:
+Both ways of cleaning ask before deleting. Two flags work with either:
 
-| key | what |
-|---|---|
-| `space` | toggle the cleaner under the cursor |
-| `?` | what does this cleaner do? |
-| `d` / `s` | flip `--dry-run` / `--safe` mid-session |
+- `--dry-run` shows what would be deleted and changes nothing.
+- `--safe` keeps deleted files for 7 days, so `cruft restore` can bring them back.
+
+In the picker, `space` picks, `enter` cleans, and `?` explains the cleaner
+under the cursor and lists the other keys.
 
 ### Shell completions
 
@@ -95,7 +89,7 @@ cruft completion fish | source      # fish
 
 ## What it cleans
 
-57 cleaners across six families. Run `cruft list` for the full set.
+Run `cruft list` for the full set.
 
 | | |
 |---|---|
@@ -107,12 +101,12 @@ cruft completion fish | source      # fish
 | **IaC state** | terraform · terragrunt · pulumi |
 | **Containers** | docker · docker volumes · colima |
 | **AI / ML** | ollama · huggingface |
-| **Editors / tools** | VS Code · Cursor · Windsurf · JetBrains caches · JetBrains system · playwright · puppeteer · prisma |
+| **Editors / tools** | VS Code · Cursor · Windsurf · JetBrains caches · playwright · puppeteer · prisma |
 | **Game engines** | unity · godot |
 | **macOS / cloud** | Homebrew · Library/Caches (allowlist) · Slack · Trash · AWS CLI |
-| **Project artifacts** | stale `node_modules/` · `target/` · `build/` · `.build/` · `vendor/` · `dist/` under projects you haven't touched in `--stale-days` |
+| **Project artifacts** | stale `node_modules/` · `target/` · `build/` · `.build/` · `vendor/` · `dist/` under projects you haven't touched in `--stale-days`, unless git tracks files in them |
 
-Risky cleaners (Ollama / HuggingFace model weights, Docker volumes, JetBrains system indexes, Xcode archives, Trash, …) stay opt-in. Each one prints its own one-line reason in `cruft doctor` and `cruft explain`. Surface them with `--include-risky` or `--profile aggressive`.
+Risky cleaners (Ollama / HuggingFace model weights, Docker volumes, Maven repository, Xcode archives, Trash, …) stay opt-in. Each one prints its own one-line reason in `cruft doctor` and `cruft explain`. Surface them with `--include-risky` or `--profile aggressive`.
 
 > **Why cruft over a menu-bar app?** Same breadth, but cruft is a single scriptable binary: `--dry-run` to preview, `--safe` for a 7-day undo, a JSONL audit log (`cruft history`), `--json` output for CI, and a busy-process guard that refuses to wipe a cache while its tool is running. No GUI, no daemon, no telemetry.
 
@@ -134,8 +128,8 @@ Short answer: yes — and you can always check its work.
   directories it owns. cruft follows symlinks to where they really point,
   then refuses to delete anything that isn't on the list. No globs, no
   "delete everything under here."
-- **The risky stuff is opt-in.** Eight cleaners are marked *risky* because what
-  they delete takes a while to come back (a JetBrains re-index, an Xcode
+- **The risky stuff is opt-in.** Six cleaners are marked *risky* because what
+  they delete takes a while to come back (a Maven repository, an Xcode
   archive, tens of GB of Ollama model weights). They never run by default, and
   each one tells you why it's risky.
 - **It waits for your tools.** If `node` is running, the npm cleaner skips
@@ -145,21 +139,32 @@ Short answer: yes — and you can always check its work.
   line of JSON to `~/.local/share/cruft/runs/`. Read it back any time with
   `cruft last` or `cruft history`.
 - **You can undo it.** Run with `--safe` and deletions go to a recycle bin for
-  7 days — `cruft restore <run-id>` brings them back. It's off by default
+  7 days — `cruft restore` brings them back. It's off by default
   because most of what cruft cleans just regenerates the next time you use the tool.
+  Docker, Homebrew, Go modules and Xcode simulators are cleaned by their own
+  tools and can't be undone, so `--safe` skips them.
 
-## Profiles
+## All options
 
-A profile is just how much cruft is willing to clean:
+You rarely need these. `cruft --help` leaves the less common ones out.
 
-```sh
-cruft --profile conservative   # only caches that come back in seconds
-cruft --profile balanced       # default — everything that's safe
-cruft --profile aggressive     # also cleans the risky stuff, automatically
-```
+| option | what it does |
+|---|---|
+| `--yes` | don't ask; needed in scripts |
+| `--include-risky` | also clean the risky ones |
+| `--profile` | `conservative` (only quick re-downloads), `balanced` (default), `aggressive` (includes risky) |
+| `--budget 5GB` | stop once this much is cleaned |
+| `--stale-days 30` | how long a project must be idle before its build files count as old |
+| `--search-root DIR` | where your projects live, if not in `~/code`, `~/projects`, `~/work`, `~/src` or `~/dev` |
+| `--tombstone-days 7` | how long `--safe` keeps files |
+| `--reclaim-snapshots=false` | keep local Time Machine snapshots; the freed space may then show up later |
+| `--json` | machine-readable output |
+| `--audit-dir DIR` | where the run logs go |
+| `--max-parallel N` | how many cleaners run at once |
 
-Even on the default profile, risky cleaners still show up in the results so
-you can see what's there. They just don't get deleted unless you opt in.
+More commands: `cruft doctor` (what can be cleaned now), `cruft explain npm`
+(what one cleaner deletes), `cruft last`, `cruft history`, `cruft list` and
+`cruft glossary`.
 
 ## JSON output
 
@@ -167,11 +172,11 @@ you can see what's there. They just don't get deleted unless you opt in.
 cruft run --all --dry-run --json | jq '[.results[] | select(.bytes_freed > 0)] | sort_by(-.bytes_freed)'
 ```
 
-Every subcommand that prints a summary takes `--json`. Schema lives in [`docs/json-output.md`](docs/json-output.md). Useful for before/after disk reports across a fleet.
+`run`, `list`, `last`, `history` and `glossary` take `--json`. Schema lives in [`docs/json-output.md`](docs/json-output.md). Useful for before/after disk reports across a fleet.
 
 ## Why not just `rm -rf`?
 
-Because there are 25 different paths spread across `~/Library/`, `~/.cache/`, `~/.cargo/`, `~/.gradle/`, `~/Library/Developer/Xcode/`, `~/.colima/`, and a dozen more, and you don't want to type them wrong at midnight. cruft has them registered, declares which are risky, knows which tools have to be quiet first, and writes a receipt you can `jq`.
+Because there are dozens of different paths spread across `~/Library/`, `~/.cache/`, `~/.cargo/`, `~/.gradle/`, `~/Library/Developer/Xcode/`, `~/.colima/`, and a dozen more, and you don't want to type them wrong at midnight. cruft has them registered, declares which are risky, knows which tools have to be quiet first, and writes a receipt you can `jq`.
 
 ## Develop
 
@@ -181,10 +186,10 @@ make build        # bin/cruft
 make snapshot     # local goreleaser snapshot
 ```
 
-Add a cleaner: copy any file under `internal/cleaner/<category>/`, implement the four-method interface (`Detect` / `BusyProcesses` / `Scan` / `Execute`), call `cleaner.Register(&yours{})` in `init()`. Open a PR with a one-line note on what the cleaner owns and whether it's risky (and why).
+Add a cleaner: copy any file under `internal/cleaner/<category>/`, implement the `Cleaner` interface (or reuse `PathCleaner`), call `cleaner.Register(&yours{})` in `init()`. Open a PR with a one-line note on what the cleaner owns and whether it's risky (and why).
 
 ## Status
 
-macOS only. ~5,600 lines of Go across 90 files. 57 cleaners. Used on the maintainer's laptop. PRs welcome — especially Linux support, more cleaners, and tests with real fixtures.
+macOS only. Used on the maintainer's laptop. PRs welcome — especially Linux support, more cleaners, and tests with real fixtures.
 
 License: MIT

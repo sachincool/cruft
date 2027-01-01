@@ -2,142 +2,140 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/sachincool/cruft/internal/cleaner"
+	"github.com/sachincool/cruft/internal/fsutil"
 	"github.com/sachincool/cruft/internal/runner"
 )
 
-func renderSelect(m *Model) string {
-	var b strings.Builder
-	b.WriteString(StyleTitle.Render("What to clean"))
-	b.WriteString("\n")
-	b.WriteString(StyleMuted.Render(
-		"space toggle · a toggle-all · ? what is this · d preview · s safe-mode · enter confirm · q quit",
-	))
-	// Status pills so the user sees which modes are on right now and
-	// what `d`/`s` would flip them to. Without this, the toggle hints
-	// feel abstract — you can't tell if you're already in preview.
-	dryPill := StyleMuted.Render("[d] preview off")
-	if m.runner.IsDryRun() {
-		dryPill = StyleAccent.Render("[d] preview ON")
-	}
-	safePill := StyleMuted.Render("[s] safe-mode off (delete is final)")
-	if m.runner.UsesTombstone() {
-		safePill = StyleAccent.Render("[s] safe-mode ON (7d recycle)")
-	}
-	b.WriteString("\n")
-	b.WriteString("  " + dryPill + "   " + safePill)
-	b.WriteString("\n")
+// renderSelect draws the picker. above is the number of lines already on
+// screen; the list scrolls inside what remains of the terminal height.
+func renderSelect(m *Model, above int) string {
+	head := StyleTitle.Render("What to clean") + "\n"
+	var tail strings.Builder
 
-	// Group visible scans by category.
-	groups := map[cleaner.Category][]int{}
-	order := []cleaner.Category{
-		cleaner.CategoryLangPkg, cleaner.CategoryIaC,
-		cleaner.CategoryContainer, cleaner.CategorySystem,
-		cleaner.CategoryProject,
-	}
-	visible := m.visibleScans()
-	for _, idx := range visible {
-		c := m.scanRes[idx].Cleaner.Category()
-		groups[c] = append(groups[c], idx)
-	}
-
-	// Render each group in order.
-	for _, cat := range order {
-		idxs := groups[cat]
-		if len(idxs) == 0 {
-			continue
+	// rows() follows cleaner.Categories, so a heading goes wherever the
+	// category changes.
+	var lines []string
+	var cursorLine int
+	var category cleaner.Category
+	for n, r := range m.rows() {
+		s := m.scanRes[r.scan]
+		if c := s.Cleaner.Category(); c != category {
+			category = c
+			lines = append(lines, "", StyleTitle.Render(strings.ToUpper(c.Title())))
 		}
-		b.WriteString(StyleCategory.Render(strings.ToUpper(cat.Title())))
-		b.WriteString("\n")
-		for _, i := range idxs {
-			s := m.scanRes[i]
-			cursor := "  "
-			rowIdx := indexOf(visible, i)
-			if rowIdx == m.cursor {
-				cursor = "▶ "
-			}
-			checked := allApproved(s)
-			box := "[ ]"
-			if checked {
-				box = "[" + StyleAccent.Render("✓") + "]"
-			}
-			risky := ""
-			if s.Cleaner.Risky() {
-				risky = " " + StyleWarn.Render("!")
-			}
-			line := fmt.Sprintf(
-				"%s%s %-20s %s%s   %s",
-				cursor,
-				box,
-				s.Cleaner.Name(),
-				StyleAccent.Render(HumanBytes(s.TotalBytes)),
-				risky,
-				StyleMuted.Render(reasonHint(s)),
-			)
-			b.WriteString(line + "\n")
+		cursor := "  "
+		if n == m.cursor {
+			cursor = "▶ "
+			cursorLine = len(lines)
 		}
+		var line string
+		if r.finding < 0 {
+			line = fmt.Sprintf("%s%s %-20s %8s  %s", cursor, m.checkbox(s.Findings), s.Cleaner.Name(),
+				HumanBytes(s.TotalBytes), m.hint(s))
+		} else {
+			f := s.Findings[r.finding]
+			line = fmt.Sprintf("%s    %s %8s  %s", cursor, m.checkbox(s.Findings[r.finding:r.finding+1]),
+				HumanBytes(f.Bytes), StyleMuted.Render(m.shortPath(f.Path)))
+		}
+		lines = append(lines, line)
 	}
 
-	// Show ignored cleaners as a fold-line. Errored scans get their own
-	// bucket — before this they matched no bucket and simply vanished.
-	var skippedBusy, notInstalled, emptyScans int
-	var errored []string
+	// Say what is missing from the list and why; the rest was already clean
+	// or is not installed, which needs no action.
+	var busy, errored []string
 	for _, s := range m.scanRes {
 		switch {
-		case s.NotInstalled:
-			notInstalled++
 		case s.BusyProcess != "":
-			skippedBusy++
+			busy = append(busy, s.Cleaner.Name())
 		case s.Err != nil && len(s.Findings) == 0:
 			errored = append(errored, s.Cleaner.Name())
-		case len(s.Findings) == 0:
-			emptyScans++
 		}
 	}
-	b.WriteString("\n")
-	b.WriteString(StyleMuted.Render(fmt.Sprintf(
-		"·  %d not installed   ·  %d already clean   ·  %d skipped (in use)",
-		notInstalled, emptyScans, skippedBusy,
-	)))
+	if len(busy) > 0 {
+		tail.WriteString("\n" + m.wrap(StyleMuted, "Skipped, in use: "+strings.Join(busy, ", ")))
+	}
 	if len(errored) > 0 {
-		b.WriteString("\n")
-		b.WriteString(StyleWarn.Render(fmt.Sprintf(
-			"⚠  %d scan failed: %s", len(errored), strings.Join(errored, ", "),
-		)))
+		tail.WriteString("\n" + m.wrap(StyleWarn, "Scan failed: "+strings.Join(errored, ", ")))
 	}
-	return b.String()
+	if m.opts.Notice != "" {
+		tail.WriteString("\n" + m.wrap(StyleWarn, m.opts.Notice))
+	}
+
+	// Give the list whatever height the fixed parts leave over.
+	if m.height > 0 {
+		room := m.height - above - lipgloss.Height(head) - lipgloss.Height(tail.String()) - lipgloss.Height(renderFooter(m))
+		lines = window(lines, cursorLine, max(room, 3))
+	}
+	return head + strings.Join(lines, "\n") + "\n" + tail.String()
 }
 
-func allApproved(s runner.ScanResult) bool {
-	if len(s.Findings) == 0 {
-		return false
+// shortPath fits path on an indented row by cutting its start: the end names
+// the project, which is what tells rows apart.
+func (m *Model) shortPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, fsutil.HomeDir()+"/"); ok {
+		path = "~/" + rest
 	}
-	for _, f := range s.Findings {
-		if !f.Approved {
-			return false
+	const indent = 38 // everything left of the path on a cleaner row
+	w := lipgloss.Width(path)
+	if room := max(m.width-indent, 20); m.width > 0 && w > room {
+		return ansi.TruncateLeft(path, w-room+1, "…")
+	}
+	return path
+}
+
+// window returns at most n lines around the cursor line, replacing the
+// first or last one with a marker when more lines exist beyond it.
+func window(lines []string, cursor, n int) []string {
+	if len(lines) <= n {
+		return lines
+	}
+	start := min(max(cursor-n/2, 0), len(lines)-n)
+	out := slices.Clone(lines[start : start+n])
+	if start > 0 {
+		out[0] = StyleMuted.Render("  ↑ more")
+	}
+	if start+n < len(lines) {
+		out[n-1] = StyleMuted.Render("  ↓ more")
+	}
+	return out
+}
+
+// checkbox shows whether all, some, or none of fs will be acted on.
+func (m *Model) checkbox(fs []cleaner.Finding) string {
+	var n int
+	for _, f := range fs {
+		if m.runner.WillRun(f) {
+			n++
 		}
 	}
-	return true
+	switch n {
+	case 0:
+		return "[ ]"
+	case len(fs):
+		return "[" + StyleAccent.Render("✓") + "]"
+	}
+	return "[" + StyleAccent.Render("~") + "]"
 }
 
-func indexOf(xs []int, target int) int {
-	for i, x := range xs {
-		if x == target {
-			return i
-		}
+// hint is the short note after a cleaner's size. Most rows need none: the
+// name says it, and ? has the details.
+func (m *Model) hint(s runner.ScanResult) string {
+	switch f := s.Findings[0]; {
+	case f.Approved && !m.runner.WillRun(f):
+		return StyleMuted.Render("skipped, can't be undone")
+	case s.Cleaner.Risky():
+		return StyleWarn.Render("risky")
+	case len(s.Findings) > 1:
+		return StyleMuted.Render(fmt.Sprintf("%d folders, tab to list", len(s.Findings)))
+	case s.Cleaner.Category() == cleaner.CategoryProject || s.Cleaner.Category() == cleaner.CategoryIaC:
+		return StyleMuted.Render(m.shortPath(f.Path))
 	}
-	return -1
-}
-
-// reasonHint picks the most informative one-line note for a scan row.
-func reasonHint(s runner.ScanResult) string {
-	if len(s.Findings) == 0 {
-		return ""
-	}
-	if len(s.Findings) == 1 {
-		return s.Findings[0].Reason
-	}
-	return fmt.Sprintf("%d paths", len(s.Findings))
+	return ""
 }

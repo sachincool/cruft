@@ -3,9 +3,7 @@ package system
 import (
 	"context"
 	"os/exec"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sachincool/cruft/internal/cleaner"
 	"github.com/sachincool/cruft/internal/fsutil"
@@ -46,32 +44,9 @@ func (brewCleaner) Scan(ctx context.Context, opts cleaner.ScanOpts) ([]cleaner.F
 }
 
 func (brewCleaner) Execute(ctx context.Context, findings []cleaner.Finding, opts cleaner.ExecOpts) (cleaner.Result, error) {
-	res := cleaner.Result{Cleaner: "homebrew", Findings: len(findings), DryRun: opts.DryRun}
-	for _, f := range findings {
-		entry := cleaner.AuditEntry{
-			Timestamp: time.Now(), RunID: opts.RunID, Cleaner: "homebrew",
-			Path: f.Path, Bytes: f.Bytes, DryRun: opts.DryRun,
-		}
-		if opts.DryRun {
-			entry.Success = true
-			opts.AuditLog.Record(entry)
-			res.Succeeded++
-			res.BytesFreed += f.Bytes
-			continue
-		}
-		if err := exec.CommandContext(ctx, "brew", "cleanup", "-s").Run(); err != nil {
-			entry.Error = err.Error()
-			opts.AuditLog.Record(entry)
-			res.Failed++
-			res.Errors = append(res.Errors, err)
-			continue
-		}
-		entry.Success = true
-		opts.AuditLog.Record(entry)
-		res.Succeeded++
-		res.BytesFreed += f.Bytes
-	}
-	return res, nil
+	return cleaner.ExecuteEach(ctx, "homebrew", findings, opts, func(cleaner.Finding) error {
+		return exec.CommandContext(ctx, "brew", "cleanup", "-s").Run()
+	}), nil
 }
 
 // parseBrewBytes scrapes brew's "would free approximately X" line.
@@ -91,25 +66,7 @@ func parseBrewBytes(output string) int64 {
 		if len(fields) == 0 {
 			continue
 		}
-		return parseBrewSize(fields[0])
-	}
-	return 0
-}
-
-func parseBrewSize(s string) int64 {
-	multipliers := []struct {
-		suffix string
-		mul    float64
-	}{{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"KB", 1e3}, {"B", 1}}
-	for _, m := range multipliers {
-		if strings.HasSuffix(s, m.suffix) {
-			num := strings.TrimSuffix(s, m.suffix)
-			f, err := strconv.ParseFloat(num, 64)
-			if err != nil {
-				return 0
-			}
-			return int64(f * m.mul)
-		}
+		return fsutil.ParseDecimalSize(fields[0])
 	}
 	return 0
 }
