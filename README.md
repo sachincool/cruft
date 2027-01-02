@@ -51,7 +51,7 @@ The details are in the [safety model](docs/safety-model.md).
 | **Python** | pip · uv · conda · poetry · pipenv · pyenv |
 | **JVM / Android** | gradle · gradle-wrapper · maven · sbt (Ivy) · Android SDK |
 | **Apple / Swift** | Xcode DerivedData · archives · simulators · device support · caches · Swift PM · CocoaPods · Carthage |
-| **Other languages** | cargo · Go module cache · gem · bundler · composer · flutter/pub · bazel · mise |
+| **Other languages** | cargo · Go module cache · Go build cache · gem · bundler · composer · flutter/pub · bazel · mise |
 | **Infrastructure** | terraform · terragrunt · pulumi |
 | **Containers** | docker · docker volumes · colima |
 | **AI / ML** | ollama · huggingface |
@@ -73,7 +73,7 @@ It leaves Android emulators, installed language versions and your `~/.aws` crede
 | option | what it does |
 |---|---|
 | `--dry-run` | show what would be deleted, change nothing |
-| `--safe` | keep deleted files for 7 days; skips Docker, Homebrew, Go modules and simulators, which can't be undone |
+| `--safe` | keep deleted files for 7 days; skips Docker, Homebrew, Go caches and simulators, which can't be undone |
 | `--yes` | don't ask; needed in scripts |
 | `--include-risky` | also clean the risky ones |
 | `--profile` | `conservative` (only quick re-downloads), `balanced` (default), `aggressive` (includes risky) |

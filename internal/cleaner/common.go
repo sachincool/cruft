@@ -52,6 +52,21 @@ func (p *PathCleaner) Risky() bool             { return p.IsRisky }
 func (p *PathCleaner) RiskReason() string      { return p.RiskReasonValue }
 func (p *PathCleaner) BusyProcesses() []string { return p.BusyProcs }
 
+// BusyChecker is an optional interface for cleaners that need more than a
+// process name to tell whether their tool is using the cache.
+type BusyChecker interface {
+	// Busy returns the name of the process in the way, or "".
+	Busy(ctx context.Context) string
+}
+
+// Busy returns the process that should make c skip this run, or "".
+func Busy(ctx context.Context, c Cleaner) string {
+	if b, ok := c.(BusyChecker); ok {
+		return b.Busy(ctx)
+	}
+	return fsutil.AnyProcessRunning(ctx, c.BusyProcesses())
+}
+
 // expandPaths resolves ~ and glob patterns in Paths.
 func (p *PathCleaner) expandPaths() []string {
 	var out []string

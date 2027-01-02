@@ -463,7 +463,7 @@ func cmdDoctor() *cobra.Command {
 					continue
 				}
 				status := tui.StyleAccent.Render("ready")
-				if busy := fsutil.AnyProcessRunning(ctx, c.BusyProcesses()); busy != "" {
+				if busy := cleaner.Busy(ctx, c); busy != "" {
 					status = tui.StyleMuted.Render("in use (" + busy + ")")
 				} else if c.Risky() {
 					status = tui.StyleWarn.Render("risky") + tui.StyleMuted.Render(" · "+c.RiskReason())

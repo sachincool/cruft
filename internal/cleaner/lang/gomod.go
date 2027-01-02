@@ -22,6 +22,11 @@ func (goModCleaner) Risky() bool             { return false }
 func (goModCleaner) RiskReason() string      { return "" }
 func (goModCleaner) BusyProcesses() []string { return []string{"go", "gopls"} }
 
+func (c goModCleaner) Busy(ctx context.Context) string {
+	// A program started with `go run` may still read files from its modules.
+	return goBusy(ctx, c.BusyProcesses(), nil)
+}
+
 func (goModCleaner) Detect(ctx context.Context) bool {
 	if !fsutil.CommandExists("go") {
 		return false
