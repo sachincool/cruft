@@ -38,6 +38,8 @@ Either delete outright, or (with --safe) move into the recycle bin
   `cruft doctor`, `cruft explain` and the TUI help panel (`?`).
 - Cleaners skip work when their `BusyProcesses()` are running (`npm`
   skips if `node` is running, `terraform` skips if `terraform` is, etc.).
+  `gocache` ignores a `go run` that has finished compiling and only waits
+  for the program it started.
 
 ## Filesystem deletion rules
 
@@ -80,9 +82,9 @@ The disk space only frees up then.
 
 ## Shell-out cleaners
 
-A few cleaners (`homebrew`, `docker`, `docker-volumes`, `gomod`, `xcode-simulators`)
+A few cleaners (`homebrew`, `docker`, `docker-volumes`, `gomod`, `gocache`, `xcode-simulators`)
 invoke the upstream tool's own cleanup (`brew cleanup`, `docker image
-prune`, `go clean -modcache`, `xcrun simctl delete unavailable`). These can't be routed
+prune`, `go clean -modcache`, `go clean -cache`, `xcrun simctl delete unavailable`). These can't be routed
 through the recycle bin — the upstream tool unlinks files directly.
 So with `--safe` cruft skips them and says so in the summary.
 

@@ -151,7 +151,7 @@ func (r *Runner) Scan(ctx context.Context, cleaners []cleaner.Cleaner, progress 
 				res.NotInstalled = true
 				return nil
 			}
-			if busy := fsutil.AnyProcessRunning(ctx, c.BusyProcesses()); busy != "" {
+			if busy := cleaner.Busy(ctx, c); busy != "" {
 				res.BusyProcess = busy
 				return nil
 			}
@@ -260,7 +260,7 @@ func (r *Runner) Execute(ctx context.Context, scans []ScanResult, progress func(
 			// Scan checked this too, but the user may have started the tool
 			// while the confirm prompt was waiting.
 			if !r.opts.DryRun {
-				if busy := fsutil.AnyProcessRunning(ctx, results[j.idx].Cleaner.BusyProcesses()); busy != "" {
+				if busy := cleaner.Busy(ctx, results[j.idx].Cleaner); busy != "" {
 					mu.Lock()
 					results[j.idx].BusyProcess = busy
 					results[j.idx].Result = cleaner.Result{

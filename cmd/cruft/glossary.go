@@ -90,7 +90,7 @@ var glossaryEntries = []glossaryEntry{
 	{
 		Name:  "safe mode",
 		Short: "Route deletions through a 7-day recycle so `cruft restore` works.",
-		Long:  "Off by default — most of what cruft cleans regenerates on next use (npm cache, Xcode DerivedData, brew downloads), so the recycle is theatre and wastes disk. Opt in with --safe (CLI) or press `s` in the TUI when you want a real undo window. Restorable with `cruft restore <run-id>` until the next sweep (default 7 days, configurable with --tombstone-days). Cleaners that run another tool (homebrew, docker, gomod, xcode-simulators) can't be undone, so safe mode skips them.",
+		Long:  "Off by default — most of what cruft cleans regenerates on next use (npm cache, Xcode DerivedData, brew downloads), so the recycle is theatre and wastes disk. Opt in with --safe (CLI) or press `s` in the TUI when you want a real undo window. Restorable with `cruft restore <run-id>` until the next sweep (default 7 days, configurable with --tombstone-days). Cleaners that run another tool (homebrew, docker, gomod, gocache, xcode-simulators) can't be undone, so safe mode skips them.",
 	},
 	{
 		Name:  "tombstone",

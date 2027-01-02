@@ -44,7 +44,7 @@ func TestRegisteredCleanersHaveTrustMetadata(t *testing.T) {
 
 func TestExpectedCleanersAreRegistered(t *testing.T) {
 	want := []string{
-		"npm", "pnpm", "yarn", "pip", "cargo", "gomod", "gem", "gradle", "maven",
+		"npm", "pnpm", "yarn", "pip", "cargo", "gomod", "gocache", "gem", "gradle", "maven",
 		"terraform", "terragrunt", "pulumi",
 		"docker", "docker-volumes", "colima",
 		"homebrew", "xcode-derived", "xcode-archives", "xcode-simulators", "library-caches", "vscode", "jetbrains-caches", "slack", "trash",
